@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 /// @title ChainChat Swap Desk
@@ -10,26 +11,35 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///         The maker locks what they give in this contract; whoever accepts pays the maker and receives the
 ///         locked asset in the same transaction. Either both transfers happen or neither does, so neither side
 ///         has to trust the other — or the chat server.
+///         Version 2 adds partial fills, so open orders form a small order book (SDD §6.11): a taker can buy any
+///         part of an offer at the maker's price, and the rest stays open for others.
 /// @dev `address(0)` stands for the chain's native ETH. There is no owner and no fee.
+///      Rounding always favours the maker: a partial fill pays the maker's price rounded up, and the fill that
+///      empties an order pays exactly what is still owed, so a fully filled order pays the maker `buyAmount`.
 contract SwapDesk is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     enum Status {
         None,
-        Open,
-        Filled,
-        Cancelled
+        Open, // also partly filled: sellRemaining < sellAmount
+        Filled, // nothing left
+        Cancelled // the rest was returned to the maker
     }
+
+    /// @notice Lets tools tell this contract from version 1, which only had whole fills.
+    uint256 public constant VERSION = 2;
 
     struct Order {
         address maker;
-        address taker; // set when filled
+        address taker; // the most recent taker
         address sellToken; // what the maker gives (locked here while the order is open)
-        uint256 sellAmount;
+        uint256 sellAmount; // as offered; the price is buyAmount / sellAmount
         address buyToken; // what the maker wants in return
         uint256 buyAmount;
         uint64 expiry; // unix time after which the order can no longer be filled
         Status status;
+        uint256 sellRemaining; // still locked here and for sale
+        uint256 buyRemaining; // still owed to the maker for sellRemaining
     }
 
     /// @notice Number of orders ever created; order ids are 1..orderCount.
@@ -45,8 +55,17 @@ contract SwapDesk is ReentrancyGuard {
         uint256 buyAmount,
         uint64 expiry
     );
-    event OrderFilled(uint256 indexed id, address indexed maker, address indexed taker);
-    event OrderCancelled(uint256 indexed id, address indexed maker);
+    /// @notice One fill (a trade): the taker received `sellAmount` and paid `buyAmount`; `sellRemaining` is left.
+    event OrderFilled(
+        uint256 indexed id,
+        address indexed maker,
+        address indexed taker,
+        uint256 sellAmount,
+        uint256 buyAmount,
+        uint256 sellRemaining
+    );
+    /// @notice The order was withdrawn and `refunded` of the sell asset went back to the maker.
+    event OrderCancelled(uint256 indexed id, address indexed maker, uint256 refunded);
 
     error InvalidAmount();
     error SameAsset();
@@ -58,6 +77,9 @@ contract SwapDesk is ReentrancyGuard {
     error NotMaker();
     error OwnOrder();
     error EthTransferFailed();
+    error FillTooSmall();
+    error FillTooLarge(uint256 sellRemaining);
+    error RemainderTooSmall();
 
     /// @notice Offers `sellAmount` of `sellToken` for `buyAmount` of `buyToken` and locks the offered asset here.
     /// @dev For a token, approve this contract first; for ETH, send exactly `sellAmount` with the call.
@@ -81,36 +103,52 @@ contract SwapDesk is ReentrancyGuard {
             buyToken: buyToken,
             buyAmount: buyAmount,
             expiry: expiry,
-            status: Status.Open
+            status: Status.Open,
+            sellRemaining: sellAmount,
+            buyRemaining: buyAmount
         });
 
         _collect(sellToken, msg.sender, address(this), sellAmount);
         emit OrderCreated(id, msg.sender, sellToken, sellAmount, buyToken, buyAmount, expiry);
     }
 
-    /// @notice Accepts an open order: pays the maker and receives the locked asset, atomically.
-    /// @dev For a token, approve this contract first; for ETH, send exactly the order's `buyAmount` with the call.
-    function fillOrder(uint256 id) external payable nonReentrant {
+    /// @notice Buys `sellAmount` of an open order — all of what is left, or a part of it: pays the maker and
+    ///         receives that much of the locked asset, atomically.
+    /// @dev Pay what quote(id, sellAmount) returns: for a token approve this contract first, for ETH send exactly
+    ///      that much with the call.
+    function fillOrder(uint256 id, uint256 sellAmount) external payable nonReentrant {
         Order storage order = _open(id);
         if (block.timestamp > order.expiry) revert OrderExpired(id);
         if (msg.sender == order.maker) revert OwnOrder();
+        uint256 buyAmount = _price(order, sellAmount);
 
-        order.status = Status.Filled;
+        order.sellRemaining -= sellAmount;
+        order.buyRemaining -= buyAmount;
         order.taker = msg.sender;
+        if (order.sellRemaining == 0) order.status = Status.Filled;
 
-        _collect(order.buyToken, msg.sender, order.maker, order.buyAmount);
-        _send(order.sellToken, msg.sender, order.sellAmount);
-        emit OrderFilled(id, order.maker, msg.sender);
+        _collect(order.buyToken, msg.sender, order.maker, buyAmount);
+        _send(order.sellToken, msg.sender, sellAmount);
+        emit OrderFilled(id, order.maker, msg.sender, sellAmount, buyAmount, order.sellRemaining);
     }
 
-    /// @notice Withdraws an open order and returns the locked asset to the maker. Also works after it expired.
+    /// @notice Withdraws an open order and returns what is left of the locked asset to the maker. Also works
+    ///         after it expired.
     function cancelOrder(uint256 id) external nonReentrant {
         Order storage order = _open(id);
         if (msg.sender != order.maker) revert NotMaker();
 
+        uint256 refund = order.sellRemaining;
         order.status = Status.Cancelled;
-        _send(order.sellToken, order.maker, order.sellAmount);
-        emit OrderCancelled(id, order.maker);
+        order.sellRemaining = 0;
+        order.buyRemaining = 0;
+        _send(order.sellToken, order.maker, refund);
+        emit OrderCancelled(id, order.maker, refund);
+    }
+
+    /// @notice What a taker pays for `sellAmount` of an open order.
+    function quote(uint256 id, uint256 sellAmount) external view returns (uint256 buyAmount) {
+        return _price(_open(id), sellAmount);
     }
 
     function getOrder(uint256 id) external view returns (Order memory) {
@@ -123,6 +161,18 @@ contract SwapDesk is ReentrancyGuard {
     function isFillable(uint256 id) external view returns (bool) {
         Order storage order = _orders[id];
         return order.status == Status.Open && block.timestamp <= order.expiry;
+    }
+
+    /// @dev The payment for `sellAmount`. The fill that empties the order pays exactly what is still owed. A partial
+    ///      fill pays the maker's price, rounded up, and must leave something owed for the rest — otherwise the
+    ///      last bit of the order would be free.
+    function _price(Order storage order, uint256 sellAmount) private view returns (uint256 buyAmount) {
+        if (sellAmount == 0) revert FillTooSmall();
+        if (sellAmount > order.sellRemaining) revert FillTooLarge(order.sellRemaining);
+        if (sellAmount == order.sellRemaining) return order.buyRemaining;
+
+        buyAmount = Math.mulDiv(sellAmount, order.buyAmount, order.sellAmount, Math.Rounding.Ceil);
+        if (buyAmount >= order.buyRemaining) revert RemainderTooSmall();
     }
 
     function _open(uint256 id) private view returns (Order storage order) {

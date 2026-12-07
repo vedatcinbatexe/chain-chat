@@ -6,7 +6,7 @@ import { useSystemInfo, type SystemInfo } from '@/api/system';
 import { anchorAbi } from './anchor';
 import { classBadgeAbi, readBadgeTypes } from './classBadge';
 import { getPublicClient } from './publicClient';
-import { readSwapOrder, swapDeskAbi } from './swapDesk';
+import { readSwapOrder, swapDeskAbi, type SwapOrder } from './swapDesk';
 import { readRegistration } from './registry';
 
 /**
@@ -173,18 +173,25 @@ export async function readActivity(system: SystemInfo, me: Address, ethHints: Et
     const words = (side: { asset: { symbol: string } | null; amount: bigint }) =>
       `${Number(formatUnits(side.amount, 18)).toLocaleString(undefined, { maximumFractionDigits: 6 })} ${side.asset?.symbol ?? 'tokens'}`;
 
-    for (const [kind, logs] of [['swap-offered', created], ['swap-completed', asMaker], ['swap-completed', asTaker], ['swap-cancelled', cancelled]] as const) {
-      for (const log of logs) {
-        const order = orders.get(log.args.id!);
-        if (!order) continue;
-        const iAmMaker = order.maker.toLowerCase() === me.toLowerCase();
-        items.push({
-          ...base(log),
-          kind,
-          counterparty: kind === 'swap-completed' ? (iAmMaker ? (order.taker ?? undefined) : order.maker) : undefined,
-          swap: { id: order.id, gave: words(iAmMaker ? order.sell : order.buy), got: words(iAmMaker ? order.buy : order.sell) },
-        });
-      }
+    const entry = (log: (typeof created)[number] | (typeof asMaker)[number] | (typeof cancelled)[number], kind: ActivityKind, order: SwapOrder, gave: string, got: string, counterparty?: Address) =>
+      items.push({ ...base(log), kind, counterparty, swap: { id: order.id, gave, got } });
+
+    for (const log of created) {
+      const order = orders.get(log.args.id!);
+      if (order) entry(log, 'swap-offered', order, words(order.sell), words(order.buy));
+    }
+    // One entry per fill: since partial fills, an order can be bought by several people, each for their part.
+    for (const log of [...asMaker, ...asTaker]) {
+      const order = orders.get(log.args.id!);
+      if (!order) continue;
+      const sold = words({ asset: order.sell.asset, amount: log.args.sellAmount! });
+      const paid = words({ asset: order.buy.asset, amount: log.args.buyAmount! });
+      const iAmMaker = order.maker.toLowerCase() === me.toLowerCase();
+      entry(log, 'swap-completed', order, iAmMaker ? sold : paid, iAmMaker ? paid : sold, iAmMaker ? log.args.taker : order.maker);
+    }
+    for (const log of cancelled) {
+      const order = orders.get(log.args.id!);
+      if (order) entry(log, 'swap-cancelled', order, words({ asset: order.sell.asset, amount: log.args.refunded! }), words(order.buy));
     }
   }
 

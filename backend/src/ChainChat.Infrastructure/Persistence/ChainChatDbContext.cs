@@ -26,6 +26,7 @@ public class ChainChatDbContext(DbContextOptions<ChainChatDbContext> options) : 
     public DbSet<ExchangeWallet> ExchangeWallets => Set<ExchangeWallet>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
     public DbSet<SwapOrder> SwapOrders => Set<SwapOrder>();
+    public DbSet<SwapFill> SwapFills => Set<SwapFill>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(ChainChatDbContext).Assembly);

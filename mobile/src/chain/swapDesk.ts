@@ -9,16 +9,18 @@ import { getPublicClient } from './publicClient';
 /**
  * The SwapDesk contract (contracts/src/SwapDesk.sol, SDD §6.9): peer-to-peer swaps offered in a chat and settled
  * on-chain. The maker locks what they give in the contract; whoever accepts pays the maker and receives the
- * locked asset in the same transaction. A test compares this ABI with shared/deployments/abi/SwapDesk.json.
+ * locked asset in the same transaction. Since version 2 an order can be bought in parts (SDD §6.11), so open
+ * orders form an order book. A test compares this ABI with shared/deployments/abi/SwapDesk.json.
  */
 export const swapDeskAbi = parseAbi([
   'function createOrder(address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry) payable returns (uint256 id)',
-  'function fillOrder(uint256 id) payable',
+  'function fillOrder(uint256 id, uint256 sellAmount) payable',
+  'function quote(uint256 id, uint256 sellAmount) view returns (uint256 buyAmount)',
   'function cancelOrder(uint256 id)',
-  'function getOrder(uint256 id) view returns ((address maker, address taker, address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry, uint8 status))',
+  'function getOrder(uint256 id) view returns ((address maker, address taker, address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry, uint8 status, uint256 sellRemaining, uint256 buyRemaining))',
   'event OrderCreated(uint256 indexed id, address indexed maker, address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry)',
-  'event OrderFilled(uint256 indexed id, address indexed maker, address indexed taker)',
-  'event OrderCancelled(uint256 indexed id, address indexed maker)',
+  'event OrderFilled(uint256 indexed id, address indexed maker, address indexed taker, uint256 sellAmount, uint256 buyAmount, uint256 sellRemaining)',
+  'event OrderCancelled(uint256 indexed id, address indexed maker, uint256 refunded)',
   'error InvalidAmount()',
   'error SameAsset()',
   'error InvalidExpiry()',
@@ -29,6 +31,9 @@ export const swapDeskAbi = parseAbi([
   'error NotMaker()',
   'error OwnOrder()',
   'error EthTransferFailed()',
+  'error FillTooSmall()',
+  'error FillTooLarge(uint256 sellRemaining)',
+  'error RemainderTooSmall()',
 ]);
 
 export type SwapStatus = 'open' | 'expired' | 'filled' | 'cancelled';
@@ -37,11 +42,14 @@ export type SwapStatus = 'open' | 'expired' | 'filled' | 'cancelled';
 export interface SwapOrder {
   id: bigint;
   maker: Address;
+  /** The most recent taker. */
   taker: Address | null;
   /** What the maker gives. */
   sell: { asset: AssetInfo | null; token: Address; amount: bigint };
   /** What the maker wants in return. */
   buy: { asset: AssetInfo | null; token: Address; amount: bigint };
+  /** What is still for sale, and still owed for it; less than the offer once someone bought a part. */
+  remaining: { sell: bigint; buy: bigint };
   /** Unix time in milliseconds. */
   expiresAt: number;
   status: SwapStatus;
@@ -69,6 +77,7 @@ export async function readSwapOrder(system: SystemInfo, id: bigint): Promise<Swa
     taker: order.taker === zeroAddress ? null : order.taker,
     sell: { asset: assetOf(system, order.sellToken), token: order.sellToken, amount: order.sellAmount },
     buy: { asset: assetOf(system, order.buyToken), token: order.buyToken, amount: order.buyAmount },
+    remaining: { sell: order.sellRemaining, buy: order.buyRemaining },
     expiresAt,
     status,
   };
@@ -131,20 +140,29 @@ export async function createSwapOrder(
   return { id: created.args.id, txHash };
 }
 
-/** Accepts an order: pays the maker and receives the locked asset in one transaction. */
-export async function fillSwapOrder(system: SystemInfo, order: SwapOrder): Promise<Hex> {
+/** What buying `sellAmount` of an order costs, as the contract computes it (the maker's price, rounded up). */
+export function quoteSwapFill(system: SystemInfo, id: bigint, sellAmount: bigint): Promise<bigint> {
+  return getPublicClient(system).readContract({ address: deskAddress(system), abi: swapDeskAbi, functionName: 'quote', args: [id, sellAmount] });
+}
+
+/**
+ * Buys `sellAmount` of an order — by default everything that is left: pays the maker and receives that much of the
+ * locked asset in one transaction. The price comes from the contract, not from the chat message.
+ */
+export async function fillSwapOrder(system: SystemInfo, order: SwapOrder, sellAmount = order.remaining.sell): Promise<Hex> {
   const publicClient = getPublicClient(system);
   const account = getAccount();
   const payInEth = order.buy.token === zeroAddress;
-  if (!payInEth) await approveIfNeeded(system, order.buy.token, order.buy.amount);
+  const price = await quoteSwapFill(system, order.id, sellAmount);
+  if (!payInEth) await approveIfNeeded(system, order.buy.token, price);
 
   const { request } = await publicClient.simulateContract({
     account,
     address: deskAddress(system),
     abi: swapDeskAbi,
     functionName: 'fillOrder',
-    args: [order.id],
-    value: payInEth ? order.buy.amount : 0n,
+    args: [order.id, sellAmount],
+    value: payInEth ? price : 0n,
   });
   const hash = await createWalletClient({ account, chain: publicClient.chain, transport: http(env.rpcUrl) }).writeContract(request);
   const receipt = await publicClient.waitForTransactionReceipt({ hash });

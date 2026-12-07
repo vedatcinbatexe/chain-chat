@@ -334,6 +334,25 @@ public enum SwapOrderStatus
 /// A peer-to-peer swap offer in the SwapDesk contract (SDD §6.9), mirrored from its events for the dashboard.
 /// The contract is the authority: it holds the locked asset and settles the swap.
 /// </summary>
+/// <summary>One fill of a swap order — a trade in the order book (SDD §6.11), from SwapDesk's OrderFilled event.</summary>
+public class SwapFill
+{
+    public long Id { get; set; }
+    public long OrderId { get; set; }
+    public required string Maker { get; set; }
+    public required string Taker { get; set; }
+    /// <summary>What the taker received from the maker's locked asset.</summary>
+    public required string SellAsset { get; set; }
+    public BigInteger SellAmount { get; set; }
+    /// <summary>What the taker paid the maker.</summary>
+    public required string BuyAsset { get; set; }
+    public BigInteger BuyAmount { get; set; }
+    public required string TxHash { get; set; }
+    public int LogIndex { get; set; }
+    public long BlockNumber { get; set; }
+    public DateTimeOffset FilledAt { get; set; }
+}
+
 public class SwapOrder
 {
     /// <summary>The order id in the SwapDesk contract.</summary>
@@ -348,6 +367,10 @@ public class SwapOrder
     public BigInteger BuyAmount { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
     public SwapOrderStatus Status { get; set; }
+    /// <summary>What is still for sale (partial fills, SDD §6.11); zero once filled or cancelled.</summary>
+    public BigInteger SellRemaining { get; set; }
+    /// <summary>What the maker is still owed for <see cref="SellRemaining"/>.</summary>
+    public BigInteger BuyRemaining { get; set; }
     public required string CreateTxHash { get; set; }
     /// <summary>The transaction that filled or cancelled the order.</summary>
     public string? CloseTxHash { get; set; }

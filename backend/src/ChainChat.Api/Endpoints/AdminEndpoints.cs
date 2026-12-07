@@ -609,6 +609,7 @@ public static class AdminEndpoints
             sellAmount = r.Order.SellAmount.ToString(CultureInfo.InvariantCulture),
             buyAsset = r.Order.BuyAsset,
             buyAmount = r.Order.BuyAmount.ToString(CultureInfo.InvariantCulture),
+            sellRemaining = r.Order.SellRemaining.ToString(CultureInfo.InvariantCulture),
             // An open order past its expiry can no longer be filled; the maker can still take the locked asset back.
             status = r.Order.Status == SwapOrderStatus.Open && r.Order.ExpiresAt < now ? "Expired" : r.Order.Status.ToString(),
             expiresAt = r.Order.ExpiresAt,

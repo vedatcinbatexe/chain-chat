@@ -17,7 +17,7 @@ import {SwapDesk} from "../src/SwapDesk.sol";
 ///      CHAT_INITIAL_SUPPLY   ChatToken supply minted to the deployer (wei)
 ///      FORCE_DEPLOY          "true" to redeploy even if the existing deployment is live
 ///      An existing deployment is kept: only contracts that are missing (the test tokens, the swap desk) or outdated
-///      (a ClassBadge without badge types) are deployed.
+///      (a ClassBadge without badge types, a SwapDesk without partial fills) are deployed.
 contract Deploy is Script {
     string internal constant DEPLOYMENTS_DIR = "../shared/deployments/";
 
@@ -96,6 +96,12 @@ contract Deploy is Script {
             blocks[SWAP_DESK] = block.number;
             changed = true;
             console.log("SwapDesk added: %s", addrs[SWAP_DESK]);
+        } else if (_deskVersion(addrs[SWAP_DESK]) < 2) {
+            // Orders on the old desk stay there and can still be cancelled with cast; the apps use the new one.
+            addrs[SWAP_DESK] = address(new SwapDesk());
+            blocks[SWAP_DESK] = block.number;
+            changed = true;
+            console.log("SwapDesk upgraded (partial fills): %s", addrs[SWAP_DESK]);
         }
         vm.stopBroadcast();
 
@@ -151,6 +157,12 @@ contract Deploy is Script {
     function _badgeHasTypes(address badge) internal view returns (bool) {
         (bool ok, bytes memory data) = badge.staticcall(abi.encodeWithSignature("badgeTypeCount()"));
         return ok && data.length == 32;
+    }
+
+    /// @dev The deployed SwapDesk's VERSION; 1 for the first version, which has none.
+    function _deskVersion(address desk) internal view returns (uint256) {
+        (bool ok, bytes memory data) = desk.staticcall(abi.encodeWithSignature("VERSION()"));
+        return ok && data.length == 32 ? abi.decode(data, (uint256)) : 1;
     }
 
     /// @dev One contract entry: { "address": ..., "deployBlock": ... }. deployBlock is at or before the real block.
