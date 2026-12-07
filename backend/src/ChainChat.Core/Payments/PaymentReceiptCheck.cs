@@ -7,7 +7,7 @@ namespace ChainChat.Core.Payments;
 /// An asset that moved in a transaction: an ERC-20 Transfer event of a supported token, or the ETH the
 /// transaction itself carried.
 /// </summary>
-/// <param name="Asset">The asset's symbol: ETH, CHAT, tUSD, …</param>
+/// <param name="Asset">The asset's symbol: ETH, CHAT, USD, …</param>
 public sealed record TokenTransfer(string From, string To, BigInteger Value, string Asset = "CHAT");
 
 /// <summary>What the receipt of a claimed payment transaction shows.</summary>

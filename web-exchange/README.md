@@ -34,7 +34,7 @@ The dev server forwards `/api` to the backend on `localhost:5080` (change with `
 
 1. **Open an account** — type any name (2–32 characters). The same name always shows the same wallets.
 2. **New wallet** — a key pair is generated and the wallet gets a little test ETH for gas.
-3. **Add balance** — pick an asset (ETH, CHAT, tUSD, tBTC) and an amount.
+3. **Add balance** — pick an asset (ETH, BTC, CHAT, USD, TRY) and an amount.
 4. **Deposit to ChainChat** — type a username (or an address), an asset and an amount. The user's app shows a
    notification, and the balance appears in Settings and in the Activity tab.
 5. **Withdraw from ChainChat** — in the app: Settings → **Withdraw**. Enter your exchange account name once; the

@@ -42,7 +42,9 @@ interface Props {
  *   several if needed — and prices them exactly as the contract will; the phone settles all of it in one
  *   SwapDesk.fillOrders transaction, which refuses to charge more than the total shown.
  * - Limit: "buy (or sell) this much at this price". It becomes an open SwapDesk order on the book (the same
- *   createOrder a chat offer uses) and waits until someone takes it.
+ *   createOrder a chat offer uses) and waits until someone takes it. A limit price that crosses the book is a
+ *   marketable limit order: the engine matches the orders at that price or better, the phone fills them first, and
+ *   only the rest is placed on the book — so it never trades worse than the limit.
  */
 export function TradeSheet({ visible, initialSide, initialType = 'market', base, quote, onDismiss }: Props) {
   const theme = useTheme();
@@ -57,14 +59,18 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
   const [text, setText] = useState('');
   const [priceText, setPriceText] = useState('');
   const [debounced, setDebounced] = useState('');
+  const [debouncedPrice, setDebouncedPrice] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Ask the engine 400 ms after the user stops typing, not on every keystroke.
   useEffect(() => {
-    const timer = setTimeout(() => setDebounced(text), 400);
+    const timer = setTimeout(() => {
+      setDebounced(text);
+      setDebouncedPrice(priceText);
+    }, 400);
     return () => clearTimeout(timer);
-  }, [text]);
+  }, [text, priceText]);
 
   const buying = side === 'buy';
   const sideColor = buying ? colors.up : colors.down;
@@ -105,9 +111,26 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
   const limitPay = buying ? limitTotal : (limitAmount ?? 0n);
   const limitReceive = buying ? (limitAmount ?? 0n) : limitTotal;
   const priceNumber = Number(priceText.trim().replace(',', '.'));
-  // A limit order that would already match an open order should be a market order (resting orders never match each other).
+  // Resting orders never match each other, so a price that crosses the book fills what it can now (never worse than
+  // the limit) and only the rest goes on the book.
   const crosses = !!limitPrice && (buying ? bestAsk !== null && priceNumber >= bestAsk : bestBid !== null && priceNumber <= bestBid);
-  const limitReady = !!limitAmount && !!limitPrice && limitTotal > 0n && limitPay <= spendable && !crosses;
+  const settled = debounced === text && debouncedPrice === priceText;
+  const crossMatch = useQuery({
+    queryKey: ['market', 'quote', base, quote, side, amount?.toString(), debouncedPrice],
+    enabled: visible && type === 'limit' && crosses && settled && !!amount,
+    queryFn: () => fetchMarketQuote(base, quote, side, amount!, debouncedPrice.trim().replace(',', '.')),
+  });
+  const fill = type === 'limit' && crosses && settled ? crossMatch.data : undefined;
+  const fillLegs = fill?.legs ?? [];
+  const filledBase = fill ? BigInt(fill.baseAmount) : 0n;
+  const fillPay = fill ? BigInt(buying ? fill.quoteAmount : fill.baseAmount) : 0n;
+  const fillReceive = fill ? BigInt(buying ? fill.baseAmount : fill.quoteAmount) : 0n;
+  const restBase = limitAmount && limitAmount > filledBase ? limitAmount - filledBase : 0n;
+  const restTotal = limitPrice ? (restBase * limitPrice) / ONE : 0n;
+  const rests = restBase > 0n && restTotal > 0n;
+  const totalPay = fillPay + (rests ? (buying ? restTotal : restBase) : 0n);
+  const crossPending = crosses && (!fill || crossMatch.isFetching);
+  const limitReady = !!limitAmount && !!limitPrice && limitTotal > 0n && !crossPending && (fillLegs.length > 0 || rests) && totalPay <= spendable;
 
   // The most base the user can trade: their base when selling; their quote at the limit price when buying.
   const maxBase = !buying ? spendableOf(base) : type === 'limit' && limitPrice ? (spendableOf(quote) * ONE) / limitPrice : null;
@@ -116,6 +139,7 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
     setText('');
     setPriceText('');
     setDebounced('');
+    setDebouncedPrice('');
     setError(null);
   };
   const close = () => {
@@ -151,19 +175,43 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
   const placeLimit = async () => {
     const baseInfo = system.data?.assets?.find((a) => a.symbol === base);
     const quoteInfo = system.data?.assets?.find((a) => a.symbol === quote);
-    if (!limitReady || !baseInfo || !quoteInfo) return;
+    if (!limitReady || !baseInfo || !quoteInfo || !payInfo) return;
     setBusy(true);
     setError(null);
+    let filled = false;
     try {
-      const baseLeg = { asset: baseInfo, amount: limitAmount! };
-      const quoteLeg = { asset: quoteInfo, amount: limitTotal };
-      await createSwapOrder(system.data!, buying ? quoteLeg : baseLeg, buying ? baseLeg : quoteLeg, limitOrderExpiry());
-      notify({ kind: 'funds', title: 'Order placed', body: `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(limitAmount!)} ${base} @ ${priceText.trim()} ${quote} is on the book.`, route: '/market' });
+      // 1. Take the orders at the limit or better; fillOrders refuses to charge more than quoted.
+      if (fillLegs.length > 0) {
+        await fillSwapOrders(
+          system.data!,
+          payInfo.address ?? zeroAddress,
+          fillLegs.map((l) => ({ orderId: BigInt(l.orderId), sellAmount: BigInt(l.sellAmount) })),
+          fillPay,
+        );
+        filled = true;
+      }
+      // 2. Rest the remainder on the book at the limit price.
+      if (rests) {
+        const baseLeg = { asset: baseInfo, amount: restBase };
+        const quoteLeg = { asset: quoteInfo, amount: restTotal };
+        await createSwapOrder(system.data!, buying ? quoteLeg : baseLeg, buying ? baseLeg : quoteLeg, limitOrderExpiry());
+      }
+      const parts = [
+        filled ? `${buying ? 'Bought' : 'Sold'} ${formatUnitsShort(filledBase)} ${base} for ${formatUnitsShort(buying ? fillPay : fillReceive)} ${quote}.` : null,
+        rests ? `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(restBase)} ${base} @ ${priceText.trim()} ${quote} is on the book.` : null,
+      ];
+      notify({ kind: 'funds', title: filled ? (buying ? `Bought ${base}` : `Sold ${base}`) : 'Order placed', body: parts.filter(Boolean).join(' '), route: '/market' });
       await refresh();
       close();
     } catch (e) {
       console.warn('The limit order failed', e);
-      setError('The order could not be placed — nothing was charged.');
+      if (filled) {
+        setError(`${formatUnitsShort(filledBase)} ${base} filled, but the rest could not be placed on the book — place it again.`);
+        await refresh();
+      } else {
+        setError(crosses ? 'The book changed before your order went through — nothing was charged. Review and try again.' : 'The order could not be placed — nothing was charged.');
+        await queryClient.invalidateQueries({ queryKey: ['market'] });
+      }
     } finally {
       setBusy(false);
     }
@@ -183,10 +231,10 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
               : null
       : !limitAmount || !limitPrice
         ? null
-        : crosses
-          ? { tone: 'error', text: `${buying ? 'An ask' : 'A bid'} at ${formatPrice(best!)} would fill this now — use a market order.` }
-          : limitPay > spendable
-            ? { tone: 'error', text: `Insufficient ${payAsset}: this locks ${formatUnitsShort(limitPay)}.` }
+        : (crosses ? totalPay : limitPay) > spendable && !crossPending
+          ? { tone: 'error', text: `Insufficient ${payAsset}: this needs ${formatUnitsShort(crosses ? totalPay : limitPay)}.` }
+          : crosses
+            ? { tone: 'info', text: `${buying ? 'Asks' : 'Bids'} at your price or better fill now (best ${formatPrice(best!)}); the rest waits on the book at your price.` }
             : null;
 
   const row = (label: string, value: string, strong = false, valueColor?: string) => (
@@ -206,9 +254,11 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
       ? result && result.legs.length > 0
         ? `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(result.baseAmount)} ${base}`
         : `${buying ? 'Buy' : 'Sell'} ${base}`
-      : limitReady
-        ? `Place ${buying ? 'buy' : 'sell'} order · ${formatUnitsShort(limitAmount!)} ${base}`
-        : `Place ${buying ? 'buy' : 'sell'} order`;
+      : limitReady && crosses
+        ? `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(limitAmount!)} ${base} · limit ${formatPrice(priceNumber)}`
+        : limitReady
+          ? `Place ${buying ? 'buy' : 'sell'} order · ${formatUnitsShort(limitAmount!)} ${base}`
+          : `Place ${buying ? 'buy' : 'sell'} order`;
 
   return (
     <Portal>
@@ -352,6 +402,20 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
               <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
                 Set a price and an amount. The order rests on the book until someone {buying ? 'sells' : 'buys'} at your price.
               </Text>
+            ) : crosses ? (
+              crossPending ? (
+                <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
+                  Matching against the order book…
+                </Text>
+              ) : (
+                <>
+                  {row('Fills now', fillLegs.length > 0 ? `${formatUnitsShort(filledBase)} ${base} @ ${formatPrice(fill!.averagePrice)}` : '—', false, fillLegs.length > 0 ? sideColor : undefined)}
+                  {row('Rests on the book', rests ? `${formatUnitsShort(restBase)} ${base} @ ${formatPrice(priceNumber)}` : '—')}
+                  {row(buying ? 'You pay' : 'You sell', `${formatUnitsShort(totalPay)} ${payAsset}`, true)}
+                  {row('You receive now', `${formatUnitsShort(fillReceive)} ${receiveAsset}`, true, sideColor)}
+                  {rests && row('Then, when filled', `${formatUnitsShort(buying ? restBase : restTotal)} ${receiveAsset}`)}
+                </>
+              )
             ) : (
               <>
                 {row(buying ? 'You lock' : 'You sell', `${formatUnitsShort(limitPay)} ${payAsset}`, true)}

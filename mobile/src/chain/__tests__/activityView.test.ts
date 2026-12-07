@@ -32,7 +32,7 @@ describe('activity view', () => {
 });
 
 describe('buildPortfolio', () => {
-  it('weights assets by value at the reference prices, largest first', () => {
+  it('weights assets by value at the given prices, largest first', () => {
     const portfolio = buildPortfolio(
       [
         { symbol: 'CHAT', name: 'ChainChat Token', amount: '1000' },
@@ -46,7 +46,7 @@ describe('buildPortfolio', () => {
   });
 
   it('has no weights for an empty wallet', () => {
-    expect(buildPortfolio([{ symbol: 'ETH', name: 'Ether', amount: '0' }]).slices[0].weight).toBe(0);
+    expect(buildPortfolio([{ symbol: 'ETH', name: 'Ether', amount: '0' }], { ETH: 3000 }).slices[0].weight).toBe(0);
     expect(formatWeight(0.0004)).toBe('<0.1%');
     expect(formatWeight(0.256)).toBe('26%');
   });

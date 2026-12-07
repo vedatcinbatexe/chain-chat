@@ -7,7 +7,7 @@ import type { Address, Hex } from 'viem';
 export interface PaymentPayload {
   $chainchat: 'payment';
   v: 1;
-  /** The asset's symbol (ETH, CHAT, tUSD, …), as claimed by the sender. The chain decides what was really paid. */
+  /** The asset's symbol (ETH, CHAT, USD, …), as claimed by the sender. The chain decides what was really paid. */
   token: string;
   /** Amount in wei (decimal string), as claimed by the sender. The on-chain amount is what counts. */
   amount: string;

@@ -55,7 +55,7 @@ export interface UserDetail {
   conversations: number;
   paymentsSent: number;
   paymentsReceived: number;
-  /** Every asset's balance in wei (ETH, CHAT, tUSD, …), read from the chain. */
+  /** Every asset's balance in wei (ETH, BTC, CHAT, USD, TRY), read from the chain. */
   assets: { symbol: string; amount: string }[];
   /** Badges the wallet holds, by type (read from the chain). */
   badges: { id: number; name: string; count: number }[];

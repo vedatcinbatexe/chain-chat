@@ -21,8 +21,9 @@ The backend loads `{Chain:Network}.json` from `Chain:DeploymentsPath` at startup
     "ChatToken":  { "address": "0x…", "deployBlock": 1 },
     "ClassBadge": { "address": "0x…", "deployBlock": 1 },
     "Anchor":     { "address": "0x…", "deployBlock": 1 },
-    "TestUSD":    { "address": "0x…", "deployBlock": 1 },
-    "TestBTC":    { "address": "0x…", "deployBlock": 1 },
+    "UsdToken":   { "address": "0x…", "deployBlock": 1 },
+    "TryToken":   { "address": "0x…", "deployBlock": 1 },
+    "BtcToken":   { "address": "0x…", "deployBlock": 1 },
     "SwapDesk":   { "address": "0x…", "deployBlock": 1 }
   }
 }
@@ -32,4 +33,4 @@ The backend loads `{Chain:Network}.json` from `Chain:DeploymentsPath` at startup
 
 ## ABIs
 
-`abi/Registry.json`, `abi/ChatToken.json`, `abi/ClassBadge.json`, `abi/Anchor.json`, `abi/TestToken.json` (shared by TestUSD and TestBTC), `abi/SwapDesk.json` — exported with `forge inspect <Contract> abi --json` on every deploy, so clients don't need the Solidity build output.
+`abi/Registry.json`, `abi/ChatToken.json`, `abi/ClassBadge.json`, `abi/Anchor.json`, `abi/TestToken.json` (shared by UsdToken, TryToken and BtcToken), `abi/SwapDesk.json` — exported with `forge inspect <Contract> abi --json` on every deploy, so clients don't need the Solidity build output.

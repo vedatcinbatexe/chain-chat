@@ -9,7 +9,7 @@ const { bytesToHex, hexToBytes, hexToString, stringToHex, recoverMessageAddress,
 const { name, account, encSecret } = demoUser(process.argv[2] ?? 'bob');
 // Token contract (lowercase) → symbol, for the tokens deployed on this chain.
 const tokens = Object.fromEntries(
-  [['CHAT', 'ChatToken'], ['tUSD', 'TestUSD'], ['tBTC', 'TestBTC']].filter(([, name]) => deployment[name]).map(([symbol, name]) => [deployment[name].address.toLowerCase(), symbol]),
+  [['CHAT', 'ChatToken'], ['USD', 'UsdToken'], ['TRY', 'TryToken'], ['BTC', 'BtcToken']].filter(([, name]) => deployment[name]).map(([symbol, name]) => [deployment[name].address.toLowerCase(), symbol]),
 );
 const erc20Abi = parseAbi(['function approve(address spender, uint256 value) returns (bool)', 'function balanceOf(address account) view returns (uint256)']);
 const swapAbi = parseAbi([

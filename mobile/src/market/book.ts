@@ -24,10 +24,10 @@ export function spread(asks: { price: number }[], bids: { price: number }[]): nu
   return bestAsk > 0 ? (bestAsk - bestBid) / bestAsk : null;
 }
 
-/** Prices are quoted in the first of these that is in the pair — the same rule the server uses (MarketEndpoints). */
-const QUOTE_PRIORITY = ['tUSD', 'CHAT', 'ETH', 'tBTC'];
+/** Prices are quoted in the first of these that is in the pair, fiat first — the same rule the server uses (MarketEndpoints). */
+const QUOTE_PRIORITY = ['TRY', 'USD', 'CHAT', 'ETH', 'BTC'];
 
-/** The base and quote of the pair made of two assets: "1 tBTC = 60,000 tUSD", "1 ETH = 5 CHAT". */
+/** The base and quote of the pair made of two assets: "1 BTC = 98,000 USD", "1 USD = 42.5 TRY", "1 ETH = 30,000 CHAT". */
 export function orient(a: string, b: string): { base: string; quote: string } {
   const rank = (symbol: string) => (QUOTE_PRIORITY.includes(symbol) ? QUOTE_PRIORITY.indexOf(symbol) : Number.MAX_SAFE_INTEGER);
   const aIsQuote = rank(a) !== rank(b) ? rank(a) < rank(b) : a < b;

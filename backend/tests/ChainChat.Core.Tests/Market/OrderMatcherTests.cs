@@ -13,7 +13,7 @@ public class OrderMatcherTests
     [Fact]
     public void Buy_takes_the_cheapest_orders_first_and_splits_the_last_one()
     {
-        // Asks for ETH, priced in tUSD: 42 per ETH, 40 per ETH, 45 per ETH.
+        // Asks for ETH, priced in USD: 42 per ETH, 40 per ETH, 45 per ETH.
         var orders = new[] { Order(1, 1 * E, 42 * E), Order(2, 1 * E, 40 * E), Order(3, 2 * E, 90 * E) };
 
         var match = OrderMatcher.ForReceive(orders, 15 * E / 10); // buy 1.5 ETH
@@ -28,7 +28,7 @@ public class OrderMatcherTests
     [Fact]
     public void Sell_spends_the_budget_on_the_best_bids()
     {
-        // Bids: makers sell tUSD for ETH. Order 1 pays 50 tUSD per ETH, order 2 pays 40.
+        // Bids: makers sell USD for ETH. Order 1 pays 50 USD per ETH, order 2 pays 40.
         var orders = new[] { Order(1, 100 * E, 2 * E), Order(2, 40 * E, 1 * E) };
 
         var match = OrderMatcher.ForSpend(orders, 25 * E / 10); // sell 2.5 ETH
@@ -36,7 +36,7 @@ public class OrderMatcherTests
         Assert.Equal([1L, 2L], match.Legs.Select(l => l.OrderId));
         Assert.Equal(2 * E, match.Legs[0].Pay); // all of order 1
         Assert.Equal(E / 2, match.Legs[1].Pay);
-        Assert.Equal(120 * E, match.Received); // 100 + 20 tUSD
+        Assert.Equal(120 * E, match.Received); // 100 + 20 USD
         Assert.Equal(25 * E / 10, match.Paid);
     }
 

@@ -11,7 +11,7 @@ import { claimFaucet } from '@/chain/chatToken';
 import { useBalances } from '@/chain/useBalances';
 import { useWalletStore } from '@/wallet/walletStore';
 
-const QUICK_AMOUNTS: Record<string, string[]> = { ETH: ['0.01', '0.05', '0.1'], tBTC: ['0.01', '0.1', '1'] };
+const QUICK_AMOUNTS: Record<string, string[]> = { ETH: ['0.01', '0.05', '0.1'], BTC: ['0.01', '0.1', '1'] };
 const quickAmounts = (symbol: string) => QUICK_AMOUNTS[symbol] ?? ['1', '5', '10', '25'];
 const format = (wei: bigint) => Number(formatUnits(wei, 18)).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
@@ -24,7 +24,7 @@ interface Props {
 }
 
 /**
- * Pay inside a chat with any asset the wallet holds (ETH, CHAT, tUSD, …): a transfer sent from this wallet directly
+ * Pay inside a chat with any asset the wallet holds (ETH, CHAT, USD, …): a transfer sent from this wallet directly
  * to the chain, then announced in the chat. Both phones confirm it from the on-chain receipt.
  */
 export function SendPaymentSheet({ visible, peerUsername, onDismiss, onSend }: Props) {

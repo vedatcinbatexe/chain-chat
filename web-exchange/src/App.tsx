@@ -180,14 +180,14 @@ function Portal({ account, onSignOut }: { account: string; onSignOut: () => void
   );
 }
 
-const PRESETS: Record<string, string[]> = { ETH: ['0.1', '1', '5'], tBTC: ['0.1', '1', '5'] };
+const PRESETS: Record<string, string[]> = { ETH: ['0.1', '1', '5'], BTC: ['0.1', '1', '5'], TRY: ['1000', '10000', '100000'] };
 const presetsFor = (symbol: string) => PRESETS[symbol] ?? ['100', '1000', '10000'];
 
 function WalletCard({ account, wallet, assets, notify }: { account: string; wallet: Wallet; assets: Asset[]; notify: (text: string, error?: boolean) => void }) {
   const queryClient = useQueryClient();
   const [dialog, setDialog] = useState<'balance' | 'deposit' | null>(null);
   const symbols = assets.map((a) => a.symbol);
-  const [asset, setAsset] = useState('tUSD');
+  const [asset, setAsset] = useState('USD');
   const [amount, setAmount] = useState('100');
   const [recipient, setRecipient] = useState('');
 

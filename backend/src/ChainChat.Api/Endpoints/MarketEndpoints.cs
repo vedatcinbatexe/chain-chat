@@ -11,15 +11,18 @@ using Microsoft.EntityFrameworkCore;
 namespace ChainChat.Api.Endpoints;
 
 /// <summary>
-/// Order books and trade history built from the SwapDesk contract's events (SDD §6.11). A pair such as tBTC/tUSD
+/// Order books and trade history built from the SwapDesk contract's events (SDD §6.11). A pair such as BTC/USD
 /// has a base asset (what is bought and sold) and a quote asset (what prices are in). Asks are orders that sell
 /// the base; bids are orders that sell the quote to buy the base. This is a read-only view: apps fill an order
 /// with a transaction of their own, after reading its terms from the contract.
 /// </summary>
 public static class MarketEndpoints
 {
-    /// <summary>Prices are quoted in the first of these that is in the pair: "1 tBTC = 60,000 tUSD", "1 ETH = 5 CHAT".</summary>
-    private static readonly string[] QuotePriority = ["tUSD", "CHAT", "ETH", "tBTC"];
+    /// <summary>
+    /// Prices are quoted in the first of these that is in the pair, fiat first: "1 BTC = 4,200,000 TRY",
+    /// "1 USD = 42 TRY", "1 ETH = 3,600 USD", "1 ETH = 36,000 CHAT".
+    /// </summary>
+    internal static readonly string[] QuotePriority = ["TRY", "USD", "CHAT", "ETH", "BTC"];
 
     public sealed record MarketPair(string Base, string Quote, int OpenOrders, int Trades, double? LastPrice, DateTimeOffset? LastTradeAt);
 
@@ -55,7 +58,8 @@ public static class MarketEndpoints
         market.MapGet("/pairs", ListPairs).WithSummary("Every pair that has had a swap order, with open orders and the last price");
         market.MapGet("/book", GetBook).WithSummary("Open orders of one pair: asks (selling the base) and bids (buying it)");
         market.MapGet("/trades", ListTrades).WithSummary("Recent fills of one pair, newest first");
-        market.MapGet("/quote", Quote).WithSummary("Matches a market buy or sell against the best open orders; the app settles the legs in one transaction");
+        market.MapGet("/prices", Prices).WithSummary("What each asset is worth in USD and TRY, from the last trades of its pairs");
+        market.MapGet("/quote", Quote).WithSummary("Matches a buy or sell against the best open orders (within an optional price limit); the app settles the legs in one transaction");
     }
 
     /// <summary>The base and quote of the pair made of two assets.</summary>
@@ -73,7 +77,24 @@ public static class MarketEndpoints
 
     private static int DecimalsOf(AssetCatalog catalog, string symbol) => catalog.Find(symbol)?.Decimals ?? 18;
 
-    private static async Task<IResult> ListPairs(ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
+    private static async Task<IResult> ListPairs(ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct) =>
+        Results.Ok(await PairsAsync(db, catalog, time, ct));
+
+    /// <summary>
+    /// Every asset's value in USD and TRY (SDD §6.12): USD and TRY are tokens like any other, so a wallet's total is
+    /// its balances priced at the last trades of the fiat pairs, with fixed reference prices only for assets that
+    /// never traded.
+    /// </summary>
+    private static async Task<IResult> Prices(ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
+    {
+        var pairs = await PairsAsync(db, catalog, time, ct);
+        var values = FiatValuation.Value(
+            catalog.Assets.Select(a => a.Symbol),
+            pairs.Where(p => p.LastPrice is > 0).Select(p => new LastTrade(p.Base, p.Quote, p.LastPrice!.Value)));
+        return Results.Ok(values);
+    }
+
+    private static async Task<List<MarketPair>> PairsAsync(ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
     {
         var now = time.GetUtcNow();
         var orders = await db.SwapOrders.AsNoTracking().Select(o => new { o.SellAsset, o.BuyAsset, o.Status, o.ExpiresAt }).ToListAsync(ct);
@@ -95,7 +116,7 @@ public static class MarketEndpoints
             .OrderByDescending(p => p.OpenOrders)
             .ThenByDescending(p => p.LastTradeAt)
             .ToList();
-        return Results.Ok(pairs);
+        return pairs;
     }
 
     private static async Task<IResult> GetBook(string @base, string quote, ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
@@ -171,13 +192,24 @@ public static class MarketEndpoints
     /// caller's own orders are left out (the contract would refuse them). Nothing is reserved: the app sends the legs
     /// to SwapDesk.fillOrders, which re-prices every leg and fails as a whole if the book changed in between.
     /// </summary>
-    private static async Task<IResult> Quote(string @base, string quote, string side, string amount, HttpContext context, ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
+    /// <param name="limit">
+    /// Optional price limit, quote per base, for a limit order that is marketable: a buy only takes asks at or below
+    /// it, a sell only takes bids at or above it. Whatever is left over is the app's to place as a resting order.
+    /// </param>
+    private static async Task<IResult> Quote(string @base, string quote, string side, string amount, string? limit, HttpContext context, ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
     {
         var (b, q) = (Canonical(catalog, @base), Canonical(catalog, quote));
         if (b == q) return Results.BadRequest(new { error = "SameAsset" });
         if (side is not ("buy" or "sell")) return Results.BadRequest(new { error = "InvalidSide" });
         if (!BigInteger.TryParse(amount, NumberStyles.None, CultureInfo.InvariantCulture, out var requested) || requested <= 0)
             return Results.BadRequest(new { error = "InvalidAmount" });
+        double? priceLimit = null;
+        if (!string.IsNullOrWhiteSpace(limit))
+        {
+            if (!double.TryParse(limit, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) || !double.IsFinite(parsed) || parsed <= 0)
+                return Results.BadRequest(new { error = "InvalidLimit" });
+            priceLimit = parsed;
+        }
 
         var me = EthAddress.Normalize(context.User.WalletAddress());
         var now = time.GetUtcNow();
@@ -187,12 +219,20 @@ public static class MarketEndpoints
         var orders = await db.SwapOrders.AsNoTracking()
             .Where(o => o.Status == SwapOrderStatus.Open && o.ExpiresAt > now && o.Maker != me && o.SellAsset == sells && o.BuyAsset == buys)
             .ToListAsync(ct);
+        var (bd, qd) = (DecimalsOf(catalog, b), DecimalsOf(catalog, q));
+        if (priceLimit is { } cap)
+        {
+            // An order's price in quote per base: asks sell the base, bids sell the quote. A hair of tolerance so a
+            // limit typed from the book's rounded price still includes that order.
+            double PriceOfOrder(SwapOrder o) => buying ? PriceOf(o.BuyAmount, o.SellAmount, qd, bd) : PriceOf(o.SellAmount, o.BuyAmount, qd, bd);
+            var tolerance = cap * 1e-9;
+            orders = orders.Where(o => buying ? PriceOfOrder(o) <= cap + tolerance : PriceOfOrder(o) >= cap - tolerance).ToList();
+        }
         var book = orders.Select(o => new BookOrder(o.Id, o.SellAmount, o.BuyAmount, o.SellRemaining, o.BuyRemaining)).ToList();
 
         var match = buying ? OrderMatcher.ForReceive(book, requested) : OrderMatcher.ForSpend(book, requested);
         var byId = orders.ToDictionary(o => o.Id);
         var names = await UsernamesAsync(db, orders.Select(o => o.Maker), ct);
-        var (bd, qd) = (DecimalsOf(catalog, b), DecimalsOf(catalog, q));
 
         // What was received and paid, in base and quote terms.
         var (baseAmount, quoteAmount) = buying ? (match.Received, match.Paid) : (match.Paid, match.Received);
@@ -208,7 +248,7 @@ public static class MarketEndpoints
             PriceOf(quoteAmount, baseAmount, qd, bd), baseAmount == requested, legs));
     }
 
-    /// <summary>The catalog's spelling of a symbol (so "tbtc" finds tBTC); anything else is used as given.</summary>
+    /// <summary>The catalog's spelling of a symbol (so "try" finds TRY); anything else is used as given.</summary>
     private static string Canonical(AssetCatalog catalog, string symbol) => catalog.Find(symbol.Trim())?.Symbol ?? symbol.Trim();
 
     private static string Wei(BigInteger value) => value.ToString(CultureInfo.InvariantCulture);

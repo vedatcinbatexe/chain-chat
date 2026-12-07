@@ -8,7 +8,8 @@ import type { Address } from 'viem';
 import { useSystemInfo } from '@/api/system';
 import { useUserProfile } from '@/api/users';
 import { readRegistration } from '@/chain/registry';
-import { buildPortfolio, formatUsd } from '@/chain/portfolio';
+import { formatFiat, useValuation } from '@/chain/fiat';
+import { buildPortfolio } from '@/chain/portfolio';
 import { useBalances } from '@/chain/useBalances';
 import { useLiveStore } from '@/chat/liveStore';
 import { BadgeShelf } from '@/components/BadgeShelf';
@@ -29,6 +30,7 @@ export default function UserProfileScreen() {
   const system = useSystemInfo();
   const profile = useUserProfile(address);
   const balances = useBalances(profile.data?.address);
+  const valuation = useValuation();
   const online = useLiveStore((state) => state.online);
   const [refreshing, setRefreshing] = useState(false);
   const [showBadges, setShowBadges] = useState(false);
@@ -74,7 +76,7 @@ export default function UserProfileScreen() {
         address={user.address}
         online={isMe || !!online[user.address.toLowerCase()]}
         stats={[
-          { icon: 'chart-donut', label: 'Est. value', value: balances.data && formatUsd(buildPortfolio(balances.data.assets).total) },
+          { icon: 'chart-donut', label: `Value (${valuation.currency})`, value: balances.data && formatFiat(buildPortfolio(balances.data.assets, valuation.prices).total, valuation.currency) },
           { icon: 'certificate-outline', label: 'Badges', value: balances.data && (balances.data.badges === null ? '—' : String(balances.data.badges)) },
           { icon: 'cube-outline', label: 'Since block', value: user.registeredAtBlock.toLocaleString() },
         ]}

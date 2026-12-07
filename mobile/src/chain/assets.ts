@@ -9,7 +9,7 @@ import { registryAbi } from './registry';
 
 /**
  * Assets a wallet can hold and send: the chain's native ETH and the ERC-20 tokens the backend lists in
- * /api/v1/system/info (CHAT, tUSD, tBTC, …). Balances are read from the chain and transfers are signed on this
+ * /api/v1/system/info (CHAT, USD, BTC, …). Balances are read from the chain and transfers are signed on this
  * phone and sent straight to the chain — the server never holds the key (SDD §4.5).
  */
 export type Asset = AssetInfo;

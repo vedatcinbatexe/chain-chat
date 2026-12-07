@@ -7,7 +7,7 @@ Foundry project with the four ChainChat contracts (SDD §5.2). Dependencies are 
 | [`Registry`](src/Registry.sol) | Custom | username ↔ address ↔ X25519 encryption key; unique lowercase usernames; key rotation |
 | [`ChatToken`](src/ChatToken.sol) | ERC-20 (CHAT) | Test currency for in-chat payments; faucet: 100 CHAT per address per day |
 | [`SwapDesk`](src/SwapDesk.sol) | Escrow | Peer-to-peer swaps offered in chats: the maker's asset is locked in the contract, and whoever accepts pays the maker and receives it in the same transaction. Supports ETH and any ERC-20; no owner, no fee |
-| [`TestToken`](src/TestToken.sol) | ERC-20 | A plain token with owner-only minting, deployed twice as extra test assets: **tUSD** and **tBTC** |
+| [`TestToken`](src/TestToken.sol) | ERC-20 | A plain token with owner-only minting, deployed three times: **USD** and **TRY** (tokenized fiat, like USDT or BiLira's TRYB) and **BTC** |
 | [`ClassBadge`](src/ClassBadge.sol) | ERC-721 (CCB) | Badges with types ("Student", "Instructor", …) that gate group chats: a group lists the types a wallet must hold (`holdsAll`). Admin creates types and mints; transferable (transfer = revoke access) |
 | [`Anchor`](src/Anchor.sol) | Custom | Append-only Merkle roots of message batches; `verifyMessage` checks a proof on-chain |
 

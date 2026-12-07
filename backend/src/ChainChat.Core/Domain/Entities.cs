@@ -121,7 +121,7 @@ public class Payment
     public required string TxHash { get; set; }
     public required string From { get; set; }
     public required string To { get; set; }
-    /// <summary>The asset that was paid (ETH, CHAT, tUSD, …), as the chain shows it; set once confirmed.</summary>
+    /// <summary>The asset that was paid (ETH, CHAT, USD, …), as the chain shows it; set once confirmed.</summary>
     public string? Asset { get; set; }
     /// <summary>Amount in the smallest unit (uint256).</summary>
     public BigInteger Amount { get; set; }
@@ -287,7 +287,7 @@ public class AssetTransfer
     public required string TxHash { get; set; }
     public required string From { get; set; }
     public required string To { get; set; }
-    /// <summary>The asset's symbol, e.g. ETH, CHAT, tUSD.</summary>
+    /// <summary>The asset's symbol, e.g. ETH, CHAT, USD.</summary>
     public required string Asset { get; set; }
     /// <summary>Amount in the smallest unit (wei).</summary>
     public BigInteger Amount { get; set; }
@@ -359,7 +359,7 @@ public class SwapOrder
     public long Id { get; set; }
     public required string Maker { get; set; }
     public string? Taker { get; set; }
-    /// <summary>What the maker gives: an asset symbol (ETH, CHAT, tUSD, …), or the address of an unknown token.</summary>
+    /// <summary>What the maker gives: an asset symbol (ETH, CHAT, USD, …), or the address of an unknown token.</summary>
     public required string SellAsset { get; set; }
     public BigInteger SellAmount { get; set; }
     /// <summary>What the maker wants in return.</summary>

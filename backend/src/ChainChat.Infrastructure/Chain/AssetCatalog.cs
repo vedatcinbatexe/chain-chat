@@ -13,8 +13,8 @@ public sealed record Asset(string Symbol, string Name, string? Address, int Deci
 }
 
 /// <summary>
-/// The assets this deployment supports (SDD §5.2): ETH, CHAT, and the extra test tokens — whichever of them are
-/// deployed. Balances are always read from the chain; nothing here is stored in the database.
+/// The assets this deployment supports (SDD §5.2): ETH, BTC, CHAT and the tokenized fiat currencies USD and TRY —
+/// whichever of them are deployed. Balances are always read from the chain; nothing here is stored in the database.
 /// </summary>
 public sealed class AssetCatalog(ContractDeployments deployments, ChainClient chain)
 {
@@ -22,9 +22,10 @@ public sealed class AssetCatalog(ContractDeployments deployments, ChainClient ch
     private static readonly (string Symbol, string Name, string? Deployment)[] Known =
     [
         ("ETH", "Ether", null),
+        ("BTC", "Bitcoin", ContractDeployments.BtcToken),
         ("CHAT", "ChainChat Token", ContractDeployments.ChatToken),
-        ("tUSD", "Test USD", ContractDeployments.TestUSD),
-        ("tBTC", "Test Bitcoin", ContractDeployments.TestBTC),
+        ("USD", "US Dollar", ContractDeployments.UsdToken),
+        ("TRY", "Turkish Lira", ContractDeployments.TryToken),
     ];
 
     private IReadOnlyList<Asset>? _assets;
