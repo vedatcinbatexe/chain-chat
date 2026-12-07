@@ -16,6 +16,7 @@ export const swapDeskAbi = parseAbi([
   'function createOrder(address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry) payable returns (uint256 id)',
   'function fillOrder(uint256 id, uint256 sellAmount) payable',
   'function quote(uint256 id, uint256 sellAmount) view returns (uint256 buyAmount)',
+  'function fillOrders(uint256[] ids, uint256[] sellAmounts, uint256 maxPay) payable returns (uint256 paid, uint256 received)',
   'function cancelOrder(uint256 id)',
   'function getOrder(uint256 id) view returns ((address maker, address taker, address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry, uint8 status, uint256 sellRemaining, uint256 buyRemaining))',
   'event OrderCreated(uint256 indexed id, address indexed maker, address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry)',
@@ -34,6 +35,9 @@ export const swapDeskAbi = parseAbi([
   'error FillTooSmall()',
   'error FillTooLarge(uint256 sellRemaining)',
   'error RemainderTooSmall()',
+  'error EmptyBatch()',
+  'error MixedPairs()',
+  'error PriceAboveLimit(uint256 total, uint256 maxPay)',
 ]);
 
 export type SwapStatus = 'open' | 'expired' | 'filled' | 'cancelled';
@@ -163,6 +167,31 @@ export async function fillSwapOrder(system: SystemInfo, order: SwapOrder, sellAm
     functionName: 'fillOrder',
     args: [order.id, sellAmount],
     value: payInEth ? price : 0n,
+  });
+  const hash = await createWalletClient({ account, chain: publicClient.chain, transport: http(env.rpcUrl) }).writeContract(request);
+  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  if (receipt.status !== 'success') throw new Error('The transaction was reverted.');
+  return hash;
+}
+
+/**
+ * Settles a market buy or sell: takes `legs` (parts of several orders of one pair, as the matching engine chose
+ * them) in one transaction. All legs happen or none; the contract re-prices each one and refuses to charge more
+ * than `maxPay` of `payToken` (the zero address for ETH).
+ */
+export async function fillSwapOrders(system: SystemInfo, payToken: Address, legs: { orderId: bigint; sellAmount: bigint }[], maxPay: bigint): Promise<Hex> {
+  const publicClient = getPublicClient(system);
+  const account = getAccount();
+  const payInEth = payToken === zeroAddress;
+  if (!payInEth) await approveIfNeeded(system, payToken, maxPay);
+
+  const { request } = await publicClient.simulateContract({
+    account,
+    address: deskAddress(system),
+    abi: swapDeskAbi,
+    functionName: 'fillOrders',
+    args: [legs.map((l) => l.orderId), legs.map((l) => l.sellAmount), maxPay],
+    value: payInEth ? maxPay : 0n,
   });
   const hash = await createWalletClient({ account, chain: publicClient.chain, transport: http(env.rpcUrl) }).writeContract(request);
   const receipt = await publicClient.waitForTransactionReceipt({ hash });

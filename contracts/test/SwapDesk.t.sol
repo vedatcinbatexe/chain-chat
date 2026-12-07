@@ -93,7 +93,7 @@ contract SwapDeskTest is Test {
         assertEq(uint8(order.status), uint8(SwapDesk.Status.Open));
         assertEq(order.sellRemaining, 100 ether);
         assertEq(order.buyRemaining, 1 ether);
-        assertEq(desk.VERSION(), 2);
+        assertEq(desk.VERSION(), 3);
         assertTrue(desk.isFillable(id));
     }
 
@@ -367,6 +367,120 @@ contract SwapDeskTest is Test {
         assertEq(usd.balanceOf(bob), sellAmount);
         assertEq(usd.balanceOf(address(desk)), 0);
         assertEq(uint8(desk.getOrder(id).status), uint8(SwapDesk.Status.Filled));
+    }
+
+    // ---- batch fills (market orders) ----
+
+    /// @dev `maker` offers `sellAmount` tUSD for `buyAmount` tBTC.
+    function _offerUsd(address maker, uint256 sellAmount, uint256 buyAmount) internal returns (uint256 id) {
+        usd.mint(maker, sellAmount);
+        vm.startPrank(maker);
+        usd.approve(address(desk), sellAmount);
+        id = desk.createOrder(address(usd), sellAmount, address(btc), buyAmount, expiry);
+        vm.stopPrank();
+    }
+
+    function test_fillOrders_takesSeveralOrdersAtomically() public {
+        uint256 cheap = _offerUsd(alice, 100 ether, 1 ether); // 100 tUSD per tBTC
+        uint256 dear = _offerUsd(carol, 100 ether, 2 ether); // 50 tUSD per tBTC
+
+        uint256[] memory ids = new uint256[](2);
+        uint256[] memory amounts = new uint256[](2);
+        (ids[0], ids[1]) = (cheap, dear);
+        (amounts[0], amounts[1]) = (100 ether, 50 ether); // all of the first, half of the second
+
+        vm.startPrank(bob);
+        btc.approve(address(desk), 2 ether);
+        (uint256 paid, uint256 received) = desk.fillOrders(ids, amounts, 2 ether);
+        vm.stopPrank();
+
+        assertEq(paid, 2 ether); // 1 + 1 tBTC
+        assertEq(received, 150 ether);
+        assertEq(usd.balanceOf(bob), 150 ether);
+        assertEq(btc.balanceOf(alice), 1 ether);
+        assertEq(btc.balanceOf(carol), 1 ether);
+        assertEq(uint8(desk.getOrder(cheap).status), uint8(SwapDesk.Status.Filled));
+        assertEq(desk.getOrder(dear).sellRemaining, 50 ether);
+        assertEq(desk.getOrder(dear).taker, bob);
+    }
+
+    function test_fillOrders_enforcesThePriceLimitAndOnePair() public {
+        uint256 a = _offerUsd(alice, 100 ether, 1 ether);
+        uint256 b = _offerUsd(carol, 100 ether, 2 ether);
+        uint256[] memory ids = new uint256[](2);
+        uint256[] memory amounts = new uint256[](2);
+        (ids[0], ids[1]) = (a, b);
+        (amounts[0], amounts[1]) = (100 ether, 100 ether);
+
+        vm.startPrank(bob);
+        btc.approve(address(desk), 10 ether);
+        vm.expectRevert(abi.encodeWithSelector(SwapDesk.PriceAboveLimit.selector, 3 ether, 2.5 ether));
+        desk.fillOrders(ids, amounts, 2.5 ether);
+
+        // An order of another pair cannot be mixed in.
+        vm.stopPrank();
+        vm.prank(alice);
+        uint256 eth = desk.createOrder{value: 1 ether}(ETH, 1 ether, address(btc), 1 ether, expiry);
+        ids[1] = eth;
+        amounts[1] = 1 ether;
+        vm.prank(bob);
+        vm.expectRevert(SwapDesk.MixedPairs.selector);
+        desk.fillOrders(ids, amounts, 10 ether);
+
+        vm.expectRevert(SwapDesk.EmptyBatch.selector);
+        desk.fillOrders(new uint256[](0), new uint256[](0), 1);
+        // Nothing moved.
+        assertEq(desk.getOrder(a).sellRemaining, 100 ether);
+    }
+
+    function test_fillOrders_revertsEntirelyIfOneLegFails() public {
+        uint256 a = _offerUsd(alice, 100 ether, 1 ether);
+        uint256 own = _offerUsd(bob, 100 ether, 1 ether);
+        uint256[] memory ids = new uint256[](2);
+        uint256[] memory amounts = new uint256[](2);
+        (ids[0], ids[1]) = (a, own);
+        (amounts[0], amounts[1]) = (100 ether, 100 ether);
+
+        vm.startPrank(bob);
+        btc.approve(address(desk), 2 ether);
+        vm.expectRevert(SwapDesk.OwnOrder.selector);
+        desk.fillOrders(ids, amounts, 2 ether);
+        vm.stopPrank();
+        assertEq(desk.getOrder(a).sellRemaining, 100 ether);
+        assertEq(btc.balanceOf(bob), 10 ether);
+    }
+
+    function test_fillOrders_paysInEthAndRefundsTheRest() public {
+        vm.startPrank(alice);
+        usd.approve(address(desk), 200 ether);
+        uint256 a = desk.createOrder(address(usd), 100 ether, ETH, 1 ether, expiry);
+        uint256 b = desk.createOrder(address(usd), 100 ether, ETH, 2 ether, expiry);
+        vm.stopPrank();
+        uint256[] memory ids = new uint256[](2);
+        uint256[] memory amounts = new uint256[](2);
+        (ids[0], ids[1]) = (a, b);
+        (amounts[0], amounts[1]) = (100 ether, 50 ether);
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(SwapDesk.WrongValue.selector, 2 ether, 1.5 ether));
+        desk.fillOrders{value: 1.5 ether}(ids, amounts, 3 ether);
+
+        vm.prank(bob);
+        desk.fillOrders{value: 3 ether}(ids, amounts, 3 ether); // needs 2, gets 1 back
+        assertEq(bob.balance, 8 ether);
+        assertEq(alice.balance, 12 ether);
+        assertEq(usd.balanceOf(bob), 150 ether);
+        assertEq(address(desk).balance, 0);
+
+        // A token payment must not carry ETH.
+        uint256 c = _offerUsd(carol, 10 ether, 1 ether);
+        uint256[] memory one = new uint256[](1);
+        one[0] = c;
+        uint256[] memory oneAmount = new uint256[](1);
+        oneAmount[0] = 10 ether;
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(SwapDesk.WrongValue.selector, 0, 1));
+        desk.fillOrders{value: 1}(one, oneAmount, 1 ether);
     }
 
     // ---- cancel ----
