@@ -75,8 +75,11 @@ export interface MarketQuote {
   legs: QuoteLeg[];
 }
 
-export const fetchMarketQuote = (base: string, quote: string, side: 'buy' | 'sell', amount: bigint) =>
-  authedRequest<MarketQuote>(`/api/v1/market/quote?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&side=${side}&amount=${amount}`);
+/** `limit` (quote per base, e.g. "2000.5") keeps only orders at that price or better: asks at or below it, bids at or above it. */
+export const fetchMarketQuote = (base: string, quote: string, side: 'buy' | 'sell', amount: bigint, limit?: string) =>
+  authedRequest<MarketQuote>(
+    `/api/v1/market/quote?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&side=${side}&amount=${amount}${limit ? `&limit=${encodeURIComponent(limit)}` : ''}`,
+  );
 
 /** Everything under ['market'] is refetched when the server reports a MarketChanged event. */
 const REFRESH_MS = 10_000;
@@ -104,5 +107,36 @@ export function useTrades(base: string | null, quote: string | null) {
     enabled: !!base && !!quote,
     queryFn: () => authedRequest<Trade[]>(`/api/v1/market/trades?base=${encodeURIComponent(base!)}&quote=${encodeURIComponent(quote!)}&limit=50`),
     refetchInterval: REFRESH_MS,
+  });
+}
+
+/** Where an asset's fiat value came from (backend FiatValuation). */
+export type PriceSource = 'Market' | 'Cross' | 'Reference';
+
+export interface AssetValue {
+  symbol: string;
+  /** One unit in US dollars. */
+  usd: number;
+  /** One unit in Turkish lira. */
+  try: number;
+  source: PriceSource;
+  /** The pair the price came from, e.g. "ETH/USD"; null for a reference price. */
+  pair: string | null;
+}
+
+/** Matches GET /api/v1/market/prices. */
+export interface FiatValues {
+  /** Lira per dollar. */
+  usdTry: number;
+  usdTrySource: PriceSource;
+  assets: AssetValue[];
+}
+
+/** Every asset's value in USD and TRY, from the last trades of its pairs. Refreshed with the rest of the market. */
+export function useFiatValues() {
+  return useQuery({
+    queryKey: ['market', 'prices'],
+    queryFn: () => authedRequest<FiatValues>('/api/v1/market/prices'),
+    refetchInterval: 15_000,
   });
 }

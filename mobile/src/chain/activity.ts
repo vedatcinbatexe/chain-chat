@@ -55,13 +55,13 @@ export interface ActivityItem {
   timestamp: number | null;
   /** Token or ETH amount in wei. */
   amount?: bigint;
-  /** The asset the amount is in: ETH, CHAT, tUSD, … */
+  /** The asset the amount is in: ETH, CHAT, USD, … */
   symbol?: string;
   counterparty?: Address;
   /** The counterparty's username from the Registry contract, if registered. */
   counterpartyName?: string | null;
   badge?: { tokenId: bigint; name: string };
-  /** For swaps: what this wallet gave and got (or would get), in words — e.g. "100 tUSD" and "0.01 tBTC". */
+  /** For swaps: what this wallet gave and got (or would get), in words — e.g. "100 USD" and "0.01 BTC". */
   swap?: { id: bigint; gave: string; got: string };
   username?: string;
 }
@@ -101,7 +101,7 @@ export async function readActivity(system: SystemInfo, me: Address, ethHints: Et
   const client = getPublicClient(system);
   const { Registry, ChatToken, ClassBadge } = system.contracts;
   const from = (name: 'Registry' | 'ChatToken' | 'ClassBadge') => BigInt(system.deployBlocks?.[name] ?? 0);
-  // Every ERC-20 asset (CHAT, tUSD, tBTC, …); an older backend without an asset list still gets CHAT.
+  // Every ERC-20 asset (CHAT, USD, BTC, …); an older backend without an asset list still gets CHAT.
   const tokens = (system.assets ?? (ChatToken ? [{ symbol: 'CHAT', name: 'ChainChat Token', address: ChatToken, decimals: 18, deployBlock: system.deployBlocks?.ChatToken }] : [])).filter((asset) => asset.address !== null);
   const none = Promise.resolve([] as never[]);
 

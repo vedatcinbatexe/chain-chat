@@ -27,6 +27,17 @@ after the chain was created or reset (`docker compose down -v`).
 node scripts/demo/seed-users.mjs
 ```
 
+## 1b. Open the fiat markets
+
+Tops up `@alice`, `@bob` and `@carol` with USD, TRY, BTC and CHAT, then opens every fiat pair (USD/TRY, BTC/USD,
+ETH/USD, CHAT/USD, BTC/TRY, ETH/TRY, CHAT/TRY) with a few trades and resting bids and asks — so the Market tab has
+charts and order books, and wallets are valued at market prices (SDD §6.12). Run once after seeding the users;
+running it again adds more orders.
+
+```bash
+node scripts/demo/seed-market.mjs
+```
+
 ## 2. Chat bot
 
 Signs in as a demo user and answers every message it receives. For each incoming message it recomputes the hash,

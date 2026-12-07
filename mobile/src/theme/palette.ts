@@ -1,14 +1,14 @@
 import { useTheme } from 'react-native-paper';
 
 /** One fixed color per asset, so ETH is the same blue in every chart and list. */
-const ASSET_COLORS: Record<string, string> = { ETH: '#627eea', CHAT: '#845ef7', tUSD: '#2f9e44', tBTC: '#f7931a' };
+const ASSET_COLORS: Record<string, string> = { ETH: '#627eea', BTC: '#f7931a', CHAT: '#845ef7', USD: '#2f9e44', TRY: '#e03131' };
 const FALLBACK = ['#0c8599', '#c2255c', '#e8590c', '#1971c2'];
 
 export function assetColor(symbol: string, index = 0): string {
   return ASSET_COLORS[symbol] ?? FALLBACK[index % FALLBACK.length];
 }
 
-export const ASSET_ICONS: Record<string, string> = { ETH: 'ethereum', CHAT: 'cash-multiple', tUSD: 'currency-usd', tBTC: 'bitcoin' };
+export const ASSET_ICONS: Record<string, string> = { ETH: 'ethereum', BTC: 'bitcoin', CHAT: 'cash-multiple', USD: 'currency-usd', TRY: 'currency-try' };
 
 export interface Tone {
   /** Icons and text. */

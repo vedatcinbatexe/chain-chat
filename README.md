@@ -100,7 +100,7 @@ A web admin panel at <http://localhost:5173> for the people who run ChainChat: u
 
 ### Exchange portal (simulated)
 
-<http://localhost:5174> plays the outside world: create wallets with test balances of ETH, CHAT, tUSD and tBTC, deposit them to a ChainChat user, and receive withdrawals sent from the app (Settings → Withdraw, which lists your exchange wallets). Every balance and transfer is on the local chain. Details in [web-exchange/README.md](web-exchange/README.md).
+<http://localhost:5174> plays the outside world: create wallets with test balances of ETH, BTC, CHAT, USD and TRY, deposit them to a ChainChat user, and receive withdrawals sent from the app (Settings → Withdraw, which lists your exchange wallets). Every balance and transfer is on the local chain. Details in [web-exchange/README.md](web-exchange/README.md).
 
 ### Demo tools
 

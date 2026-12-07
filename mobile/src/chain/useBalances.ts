@@ -23,7 +23,7 @@ export interface Balances {
   chat: string | null;
   /** ClassBadge NFTs (CCB, ERC-721) owned; null when the badge is not deployed on this network. */
   badges: number | null;
-  /** Every asset the wallet can hold (ETH, CHAT, tUSD, tBTC, …), in the backend's order. */
+  /** Every asset the wallet can hold (ETH, CHAT, USD, BTC, …), in the backend's order. */
   assets: AssetBalance[];
 }
 

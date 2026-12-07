@@ -1,19 +1,23 @@
-import { StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { ActivityIndicator, Icon, Text, useTheme } from 'react-native-paper';
 import type { Address } from 'viem';
 
-import { buildPortfolio, formatAmount, formatUsd, formatWeight } from '@/chain/portfolio';
+import { formatFiat, formatUnitPrice, useValuation, type Fiat } from '@/chain/fiat';
+import { buildPortfolio, formatAmount, formatWeight } from '@/chain/portfolio';
 import { useBalances } from '@/chain/useBalances';
 import { ASSET_ICONS, assetColor } from '@/theme/palette';
 import { DonutChart } from './DonutChart';
 
 /**
- * What a wallet holds and how it is split: a ring chart of each asset's share of the estimated value, and one row
- * per asset with its balance. Balances are read directly from the chain.
+ * What a wallet holds and how it is split: a ring chart of each asset's share of the total value, and one row per
+ * asset with its balance and value. Balances are read directly from the chain; each asset is priced in USD or TRY
+ * (the user's choice) from the order book's fiat pairs — the last ETH/USD trade, BTC/TRY through USD/TRY, and so on.
  */
 export function PortfolioCard({ address }: { address: Address | null | undefined }) {
   const theme = useTheme();
   const balances = useBalances(address);
+  const valuation = useValuation();
+  const { currency } = valuation;
 
   if (balances.isPending) return <ActivityIndicator style={styles.loader} />;
   if (balances.isError) {
@@ -24,19 +28,49 @@ export function PortfolioCard({ address }: { address: Address | null | undefined
     );
   }
 
-  const portfolio = buildPortfolio(balances.data.assets);
+  const portfolio = buildPortfolio(balances.data.assets, valuation.prices);
+  const estimated = valuation.estimated || portfolio.slices.some((slice) => slice.amount > 0 && valuation.sources[slice.symbol]?.source === 'Reference');
   const colored = portfolio.slices.map((slice, index) => ({ ...slice, color: assetColor(slice.symbol, index) }));
   const largest = colored[0];
 
+  /** "$3,600 · ETH/USD", or "~$98,000 · reference" for an asset that never traded. */
+  const priceLine = (symbol: string) => {
+    const price = valuation.prices[symbol];
+    if (price === undefined) return 'No price';
+    const source = valuation.sources[symbol];
+    if (!source || source.source === 'Reference') return `~${formatUnitPrice(price, currency)} · reference`;
+    if (symbol === currency) return formatUnitPrice(price, currency);
+    return `${formatUnitPrice(price, currency)} · ${source.pair}`;
+  };
+
   return (
     <View style={styles.container}>
+      <View style={styles.toolbar}>
+        <Text variant="labelMedium" style={{ color: theme.colors.onSurfaceVariant }}>
+          Valued in
+        </Text>
+        <View style={[styles.toggle, { backgroundColor: theme.colors.surfaceVariant }]}>
+          {(['USD', 'TRY'] as Fiat[]).map((option) => (
+            <Pressable
+              key={option}
+              onPress={() => valuation.setCurrency(option)}
+              style={[styles.toggleItem, currency === option && { backgroundColor: theme.colors.primary }]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: currency === option }}>
+              <Text variant="labelMedium" style={[styles.bold, { color: currency === option ? theme.colors.onPrimary : theme.colors.onSurfaceVariant }]}>
+                {option}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
       <View style={styles.chartRow}>
         <DonutChart slices={colored.map((slice) => ({ key: slice.symbol, color: slice.color, weight: slice.weight }))} trackColor={theme.colors.surfaceVariant}>
           <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }}>
-            Estimated
+            {estimated ? 'Estimated value' : 'Total value'}
           </Text>
           <Text variant="titleLarge" style={styles.bold} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
-            {formatUsd(portfolio.total)}
+            {formatFiat(portfolio.total, currency)}
           </Text>
           {portfolio.total > 0 && largest && (
             <Text variant="labelSmall" style={{ color: largest.color }} numberOfLines={1}>
@@ -68,7 +102,7 @@ export function PortfolioCard({ address }: { address: Address | null | undefined
                 {slice.symbol}
               </Text>
               <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }} numberOfLines={1}>
-                {slice.name}
+                {priceLine(slice.symbol)}
               </Text>
             </View>
             <View style={styles.rowAmounts}>
@@ -76,7 +110,7 @@ export function PortfolioCard({ address }: { address: Address | null | undefined
                 {formatAmount(slice.amount)}
               </Text>
               <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }} numberOfLines={1}>
-                {formatUsd(slice.value)} · {formatWeight(slice.weight)}
+                {formatFiat(slice.value, currency)} · {formatWeight(slice.weight)}
               </Text>
             </View>
           </View>
@@ -84,7 +118,10 @@ export function PortfolioCard({ address }: { address: Address | null | undefined
       </View>
 
       <Text variant="labelSmall" style={[styles.note, { color: theme.colors.outline }]}>
-        Balances are read from the blockchain. Values use fixed reference prices — test assets have no market.
+        Balances are read from the blockchain and priced at the last trades of the fiat pairs on the market. 1 USD ={' '}
+        {valuation.usdTry.toLocaleString('en-US', { maximumFractionDigits: 4 })} TRY
+        {valuation.usdTrySource === 'Market' ? ' (USD/TRY market)' : ' (reference rate)'}.
+        {estimated ? ' Prices marked ~ are reference estimates: those assets have not traded yet.' : ''}
       </Text>
     </View>
   );
@@ -92,6 +129,9 @@ export function PortfolioCard({ address }: { address: Address | null | undefined
 
 const styles = StyleSheet.create({
   container: { gap: 14 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 },
+  toggle: { flexDirection: 'row', borderRadius: 8, padding: 2 },
+  toggleItem: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 6 },
   loader: { marginVertical: 32 },
   chartRow: { alignItems: 'center' },
   bold: { fontWeight: '700' },

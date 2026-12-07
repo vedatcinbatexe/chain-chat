@@ -9,7 +9,8 @@ import { useSystemInfo } from '@/api/system';
 import { claimFaucet } from '@/chain/chatToken';
 import { transferBadge, useOwnedBadges } from '@/chain/classBadge';
 import { useChatConnectionStore } from '@/chat/connection';
-import { buildPortfolio, formatUsd } from '@/chain/portfolio';
+import { formatFiat, useValuation } from '@/chain/fiat';
+import { buildPortfolio } from '@/chain/portfolio';
 import { useBalances } from '@/chain/useBalances';
 import { BadgeShelf } from '@/components/BadgeShelf';
 import { BadgesSheet } from '@/components/BadgesSheet';
@@ -46,6 +47,7 @@ export default function SettingsScreen() {
   const [faucet, setFaucet] = useState<{ busy: boolean; message: string | null }>({ busy: false, message: null });
   const ownedBadges = useOwnedBadges(address);
   const balances = useBalances(address);
+  const valuation = useValuation();
   const themePreference = useThemeStore((state) => state.preference);
   const setThemePreference = useThemeStore((state) => state.setPreference);
   const [badgeToken, setBadgeToken] = useState<bigint | null>(null);
@@ -129,7 +131,7 @@ export default function SettingsScreen() {
         address={address}
         online={chatStatus === 'connected'}
         stats={[
-          { icon: 'chart-donut', label: 'Est. value', value: balances.data && formatUsd(buildPortfolio(balances.data.assets).total) },
+          { icon: 'chart-donut', label: `Value (${valuation.currency})`, value: balances.data && formatFiat(buildPortfolio(balances.data.assets, valuation.prices).total, valuation.currency) },
           { icon: 'wallet-outline', label: 'Assets', value: balances.data && String(balances.data.assets.filter((asset) => asset.wei > 0n).length) },
           { icon: 'certificate-outline', label: 'Badges', value: balances.data && (balances.data.badges === null ? '—' : String(balances.data.badges)) },
         ]}

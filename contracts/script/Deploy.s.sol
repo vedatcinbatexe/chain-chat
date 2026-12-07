@@ -16,8 +16,8 @@ import {SwapDesk} from "../src/SwapDesk.sol";
 ///      BADGE_URI             ClassBadge metadata URI
 ///      CHAT_INITIAL_SUPPLY   ChatToken supply minted to the deployer (wei)
 ///      FORCE_DEPLOY          "true" to redeploy even if the existing deployment is live
-///      An existing deployment is kept: only contracts that are missing (the test tokens, the swap desk) or outdated
-///      (a ClassBadge without badge types, a SwapDesk older than version 3) are deployed.
+///      An existing deployment is kept: only contracts that are missing (the USD, TRY and BTC tokens, the swap desk)
+///      or outdated (a ClassBadge without badge types, a SwapDesk older than version 3) are deployed.
 contract Deploy is Script {
     string internal constant DEPLOYMENTS_DIR = "../shared/deployments/";
 
@@ -26,10 +26,12 @@ contract Deploy is Script {
     uint256 internal constant CHAT_TOKEN = 1;
     uint256 internal constant CLASS_BADGE = 2;
     uint256 internal constant ANCHOR = 3;
-    uint256 internal constant TEST_USD = 4;
-    uint256 internal constant TEST_BTC = 5;
-    uint256 internal constant SWAP_DESK = 6;
-    uint256 internal constant COUNT = 7;
+    // Tokenized fiat (like USDT or BiLira's TRYB) and a wrapped-bitcoin stand-in: plain test tokens the admin mints.
+    uint256 internal constant USD_TOKEN = 4;
+    uint256 internal constant TRY_TOKEN = 5;
+    uint256 internal constant BTC_TOKEN = 6;
+    uint256 internal constant SWAP_DESK = 7;
+    uint256 internal constant COUNT = 8;
 
     function run() external {
         uint256 deployerKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
@@ -48,8 +50,9 @@ contract Deploy is Script {
                 address(new ChatToken(deployer, vm.envOr("CHAT_INITIAL_SUPPLY", uint256(1_000_000 ether))));
             addrs[CLASS_BADGE] = address(_deployBadge(deployer));
             addrs[ANCHOR] = address(new Anchor(deployer));
-            addrs[TEST_USD] = address(new TestToken(deployer, "Test USD", "tUSD"));
-            addrs[TEST_BTC] = address(new TestToken(deployer, "Test Bitcoin", "tBTC"));
+            for (uint256 i = USD_TOKEN; i <= BTC_TOKEN; i++) {
+                addrs[i] = _deployToken(deployer, i);
+            }
             addrs[SWAP_DESK] = address(new SwapDesk());
             vm.stopBroadcast();
             for (uint256 i = 0; i < COUNT; i++) {
@@ -79,17 +82,13 @@ contract Deploy is Script {
             changed = true;
             console.log("ClassBadge upgraded (badge types): %s", addrs[CLASS_BADGE]);
         }
-        if (addrs[TEST_USD].code.length == 0) {
-            addrs[TEST_USD] = address(new TestToken(deployer, "Test USD", "tUSD"));
-            blocks[TEST_USD] = block.number;
-            changed = true;
-            console.log("TestUSD (tUSD) added: %s", addrs[TEST_USD]);
-        }
-        if (addrs[TEST_BTC].code.length == 0) {
-            addrs[TEST_BTC] = address(new TestToken(deployer, "Test Bitcoin", "tBTC"));
-            blocks[TEST_BTC] = block.number;
-            changed = true;
-            console.log("TestBTC (tBTC) added: %s", addrs[TEST_BTC]);
+        for (uint256 i = USD_TOKEN; i <= BTC_TOKEN; i++) {
+            if (addrs[i].code.length == 0) {
+                addrs[i] = _deployToken(deployer, i);
+                blocks[i] = block.number;
+                changed = true;
+                console.log("%s added: %s", _name(i), addrs[i]);
+            }
         }
         if (addrs[SWAP_DESK].code.length == 0) {
             addrs[SWAP_DESK] = address(new SwapDesk());
@@ -121,9 +120,17 @@ contract Deploy is Script {
         if (index == CHAT_TOKEN) return "ChatToken";
         if (index == CLASS_BADGE) return "ClassBadge";
         if (index == ANCHOR) return "Anchor";
-        if (index == TEST_USD) return "TestUSD";
-        if (index == TEST_BTC) return "TestBTC";
+        if (index == USD_TOKEN) return "UsdToken";
+        if (index == TRY_TOKEN) return "TryToken";
+        if (index == BTC_TOKEN) return "BtcToken";
         return "SwapDesk";
+    }
+
+    /// @dev One of the asset tokens, by its position: US Dollar (USD), Turkish Lira (TRY) or Bitcoin (BTC).
+    function _deployToken(address owner, uint256 index) internal returns (address) {
+        if (index == USD_TOKEN) return address(new TestToken(owner, "US Dollar", "USD"));
+        if (index == TRY_TOKEN) return address(new TestToken(owner, "Turkish Lira", "TRY"));
+        return address(new TestToken(owner, "Bitcoin", "BTC"));
     }
 
     /// @dev Writes shared/deployments/{NETWORK}.json with every contract's address and deploy block.

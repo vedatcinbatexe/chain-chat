@@ -30,7 +30,7 @@ describe('payment payload', () => {
   });
 
   it('carries the asset, and reads payments without one as CHAT', () => {
-    expect(parsePaymentPayload(formatPaymentPayload({ token: 'tUSD', amount: '5', txHash }))?.token).toBe('tUSD');
+    expect(parsePaymentPayload(formatPaymentPayload({ token: 'USD', amount: '5', txHash }))?.token).toBe('USD');
     expect(parsePaymentPayload(JSON.stringify({ $chainchat: 'payment', amount: '5', txHash }))?.token).toBe('CHAT');
     expect(parsePaymentPayload(JSON.stringify({ $chainchat: 'payment', token: '<b>x</b>', amount: '5', txHash }))?.token).toBe('CHAT');
   });
@@ -43,11 +43,11 @@ describe('evaluatePayment (same rules as the backend)', () => {
 
   it('takes the asset from the chain, and does not add different assets together', () => {
     expect(check(mined({ from: alice, to: bob, value: ten, asset: 'ETH' }))).toEqual({ status: 'confirmed', amount: ten, blockNumber: 100n, asset: 'ETH' });
-    expect(check(mined({ from: alice, to: bob, value: ten, asset: 'tUSD' }, { from: alice, to: bob, value: ten * 5n, asset: 'CHAT' }))).toEqual({
+    expect(check(mined({ from: alice, to: bob, value: ten, asset: 'USD' }, { from: alice, to: bob, value: ten * 5n, asset: 'CHAT' }))).toEqual({
       status: 'confirmed',
       amount: ten,
       blockNumber: 100n,
-      asset: 'tUSD',
+      asset: 'USD',
     });
     expect(check(mined({ from: alice, to: bob, value: 0n, asset: 'ETH' }))).toEqual({ status: 'failed', reason: 'NoMatchingTransfer' });
   });

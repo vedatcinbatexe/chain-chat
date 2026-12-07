@@ -25,9 +25,10 @@ describe('order book helpers', () => {
 
 describe('pairs, ticker and chart axis', () => {
   it('orients pairs like the server and lists every combination', () => {
-    expect(orient('tUSD', 'tBTC')).toEqual({ base: 'tBTC', quote: 'tUSD' });
+    expect(orient('USD', 'BTC')).toEqual({ base: 'BTC', quote: 'USD' });
+    expect(orient('USD', 'TRY')).toEqual({ base: 'USD', quote: 'TRY' });
     expect(orient('ETH', 'CHAT')).toEqual({ base: 'ETH', quote: 'CHAT' });
-    expect(allPairs(['ETH', 'CHAT', 'tUSD', 'tBTC'])).toHaveLength(6);
+    expect(allPairs(['ETH', 'BTC', 'CHAT', 'USD', 'TRY'])).toHaveLength(10);
   });
 
   it('adds up the book and the 24 h ticker', () => {

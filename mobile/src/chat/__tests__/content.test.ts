@@ -23,13 +23,13 @@ describe('reply payload', () => {
 
 describe('message content', () => {
   const reply = formatReplyPayload({ hash, sender: bob }, 'See you at Noon');
-  const payment = formatPaymentPayload({ token: 'tUSD', amount: (5n * 10n ** 18n).toString(), txHash: hash, note: 'lunch' });
+  const payment = formatPaymentPayload({ token: 'USD', amount: (5n * 10n ** 18n).toString(), txHash: hash, note: 'lunch' });
 
   it('shows a reply as its own text and a payment as one line', () => {
     expect(messageBody(reply)).toBe('See you at Noon');
     expect(messageKind(reply)).toBe('text');
     expect(messageKind(payment)).toBe('payment');
-    expect(messageBody(payment)).toContain('tUSD — lunch');
+    expect(messageBody(payment)).toContain('USD — lunch');
     expect(messageBody(null)).toBeNull();
   });
 
