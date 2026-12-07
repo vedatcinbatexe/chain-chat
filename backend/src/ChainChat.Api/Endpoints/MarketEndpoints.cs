@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Numerics;
+using ChainChat.Api.Auth;
 using ChainChat.Core.Crypto;
 using ChainChat.Core.Domain;
+using ChainChat.Core.Market;
 using ChainChat.Infrastructure.Chain;
 using ChainChat.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -36,12 +38,24 @@ public static class MarketEndpoints
         long OrderId, string Side, string Maker, string? MakerUsername, string Taker, string? TakerUsername,
         string BaseAmount, string QuoteAmount, double Price, string TxHash, DateTimeOffset FilledAt);
 
+    /// <param name="SellAmount">Of the order's sell asset — what the taker receives from this order.</param>
+    /// <param name="Pay">Of the order's buy asset — what the taker pays this maker.</param>
+    public sealed record QuoteLeg(long OrderId, string Maker, string? MakerUsername, string SellAmount, string Pay, double Price);
+
+    /// <param name="Side">"buy": the taker receives the base and pays the quote; "sell": the other way round.</param>
+    /// <param name="BaseAmount">How much of the base the match covers; less than requested if the book is too thin.</param>
+    /// <param name="Complete">True if the whole requested amount could be matched.</param>
+    public sealed record MarketQuote(
+        string Side, string Base, string Quote, string Requested, string BaseAmount, string QuoteAmount,
+        double AveragePrice, bool Complete, IReadOnlyList<QuoteLeg> Legs);
+
     public static void MapMarketEndpoints(this WebApplication app)
     {
         var market = app.MapGroup("/api/v1/market").RequireAuthorization().WithTags("Market");
         market.MapGet("/pairs", ListPairs).WithSummary("Every pair that has had a swap order, with open orders and the last price");
         market.MapGet("/book", GetBook).WithSummary("Open orders of one pair: asks (selling the base) and bids (buying it)");
         market.MapGet("/trades", ListTrades).WithSummary("Recent fills of one pair, newest first");
+        market.MapGet("/quote", Quote).WithSummary("Matches a market buy or sell against the best open orders; the app settles the legs in one transaction");
     }
 
     /// <summary>The base and quote of the pair made of two assets.</summary>
@@ -149,6 +163,49 @@ public static class MarketEndpoints
                 f.TxHash,
                 f.FilledAt);
         }).ToList());
+    }
+
+    /// <summary>
+    /// The matching engine's answer for "buy (or sell) <paramref name="amount"/> of the base": which orders to take, how
+    /// much of each, and what it costs. Buying takes asks, cheapest first; selling takes bids, highest first. The
+    /// caller's own orders are left out (the contract would refuse them). Nothing is reserved: the app sends the legs
+    /// to SwapDesk.fillOrders, which re-prices every leg and fails as a whole if the book changed in between.
+    /// </summary>
+    private static async Task<IResult> Quote(string @base, string quote, string side, string amount, HttpContext context, ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
+    {
+        var (b, q) = (Canonical(catalog, @base), Canonical(catalog, quote));
+        if (b == q) return Results.BadRequest(new { error = "SameAsset" });
+        if (side is not ("buy" or "sell")) return Results.BadRequest(new { error = "InvalidSide" });
+        if (!BigInteger.TryParse(amount, NumberStyles.None, CultureInfo.InvariantCulture, out var requested) || requested <= 0)
+            return Results.BadRequest(new { error = "InvalidAmount" });
+
+        var me = EthAddress.Normalize(context.User.WalletAddress());
+        var now = time.GetUtcNow();
+        var buying = side == "buy";
+        // Buying the base takes orders that sell it; selling the base takes orders that buy it.
+        var (sells, buys) = buying ? (b, q) : (q, b);
+        var orders = await db.SwapOrders.AsNoTracking()
+            .Where(o => o.Status == SwapOrderStatus.Open && o.ExpiresAt > now && o.Maker != me && o.SellAsset == sells && o.BuyAsset == buys)
+            .ToListAsync(ct);
+        var book = orders.Select(o => new BookOrder(o.Id, o.SellAmount, o.BuyAmount, o.SellRemaining, o.BuyRemaining)).ToList();
+
+        var match = buying ? OrderMatcher.ForReceive(book, requested) : OrderMatcher.ForSpend(book, requested);
+        var byId = orders.ToDictionary(o => o.Id);
+        var names = await UsernamesAsync(db, orders.Select(o => o.Maker), ct);
+        var (bd, qd) = (DecimalsOf(catalog, b), DecimalsOf(catalog, q));
+
+        // What was received and paid, in base and quote terms.
+        var (baseAmount, quoteAmount) = buying ? (match.Received, match.Paid) : (match.Paid, match.Received);
+        var legs = match.Legs.Select(l =>
+        {
+            var o = byId[l.OrderId];
+            var price = buying ? PriceOf(l.Pay, l.SellAmount, qd, bd) : PriceOf(l.SellAmount, l.Pay, qd, bd);
+            return new QuoteLeg(l.OrderId, EthAddress.ToChecksum(o.Maker), names.GetValueOrDefault(o.Maker), Wei(l.SellAmount), Wei(l.Pay), price);
+        }).ToList();
+
+        return Results.Ok(new MarketQuote(
+            side, b, q, Wei(requested), Wei(baseAmount), Wei(quoteAmount),
+            PriceOf(quoteAmount, baseAmount, qd, bd), baseAmount == requested, legs));
     }
 
     /// <summary>The catalog's spelling of a symbol (so "tbtc" finds tBTC); anything else is used as given.</summary>

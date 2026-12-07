@@ -12,7 +12,9 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///         locked asset in the same transaction. Either both transfers happen or neither does, so neither side
 ///         has to trust the other — or the chat server.
 ///         Version 2 adds partial fills, so open orders form a small order book (SDD §6.11): a taker can buy any
-///         part of an offer at the maker's price, and the rest stays open for others.
+///         part of an offer at the maker's price, and the rest stays open for others. Version 3 adds fillOrders,
+///         which takes parts of several orders of one pair in a single transaction — how a market order is settled
+///         after the matching engine has picked the best prices.
 /// @dev `address(0)` stands for the chain's native ETH. There is no owner and no fee.
 ///      Rounding always favours the maker: a partial fill pays the maker's price rounded up, and the fill that
 ///      empties an order pays exactly what is still owed, so a fully filled order pays the maker `buyAmount`.
@@ -27,7 +29,7 @@ contract SwapDesk is ReentrancyGuard {
     }
 
     /// @notice Lets tools tell this contract from version 1, which only had whole fills.
-    uint256 public constant VERSION = 2;
+    uint256 public constant VERSION = 3;
 
     struct Order {
         address maker;
@@ -80,6 +82,9 @@ contract SwapDesk is ReentrancyGuard {
     error FillTooSmall();
     error FillTooLarge(uint256 sellRemaining);
     error RemainderTooSmall();
+    error EmptyBatch();
+    error MixedPairs();
+    error PriceAboveLimit(uint256 total, uint256 maxPay);
 
     /// @notice Offers `sellAmount` of `sellToken` for `buyAmount` of `buyToken` and locks the offered asset here.
     /// @dev For a token, approve this contract first; for ETH, send exactly `sellAmount` with the call.
@@ -117,19 +122,47 @@ contract SwapDesk is ReentrancyGuard {
     /// @dev Pay what quote(id, sellAmount) returns: for a token approve this contract first, for ETH send exactly
     ///      that much with the call.
     function fillOrder(uint256 id, uint256 sellAmount) external payable nonReentrant {
-        Order storage order = _open(id);
-        if (block.timestamp > order.expiry) revert OrderExpired(id);
-        if (msg.sender == order.maker) revert OwnOrder();
-        uint256 buyAmount = _price(order, sellAmount);
-
-        order.sellRemaining -= sellAmount;
-        order.buyRemaining -= buyAmount;
-        order.taker = msg.sender;
-        if (order.sellRemaining == 0) order.status = Status.Filled;
-
+        (Order storage order, uint256 buyAmount) = _take(id, sellAmount);
         _collect(order.buyToken, msg.sender, order.maker, buyAmount);
         _send(order.sellToken, msg.sender, sellAmount);
         emit OrderFilled(id, order.maker, msg.sender, sellAmount, buyAmount, order.sellRemaining);
+    }
+
+    /// @notice Buys `sellAmounts[i]` of order `ids[i]` for every i, atomically: all fills happen, or none. Every
+    ///         order must trade the same pair. Reverts if the total payment would exceed `maxPay`.
+    /// @dev For a token approve this contract for `maxPay` first; for ETH send at least the total — whatever is
+    ///      not needed comes back. Each maker is paid their own price, exactly as with fillOrder.
+    /// @return paid What the taker paid in total. @return received What the taker received in total.
+    function fillOrders(uint256[] calldata ids, uint256[] calldata sellAmounts, uint256 maxPay)
+        external
+        payable
+        nonReentrant
+        returns (uint256 paid, uint256 received)
+    {
+        if (ids.length == 0 || ids.length != sellAmounts.length) revert EmptyBatch();
+        address sellToken = _orders[ids[0]].sellToken;
+        address buyToken = _orders[ids[0]].buyToken;
+        bool payInEth = buyToken == address(0);
+        if (!payInEth && msg.value != 0) revert WrongValue(0, msg.value);
+
+        for (uint256 i = 0; i < ids.length; i++) {
+            (Order storage order, uint256 buyAmount) = _take(ids[i], sellAmounts[i]);
+            if (order.sellToken != sellToken || order.buyToken != buyToken) revert MixedPairs();
+            paid += buyAmount;
+            received += sellAmounts[i];
+
+            if (payInEth) {
+                if (paid > msg.value) revert WrongValue(paid, msg.value);
+                _send(address(0), order.maker, buyAmount);
+            } else {
+                IERC20(buyToken).safeTransferFrom(msg.sender, order.maker, buyAmount);
+            }
+            emit OrderFilled(ids[i], order.maker, msg.sender, sellAmounts[i], buyAmount, order.sellRemaining);
+        }
+        if (paid > maxPay) revert PriceAboveLimit(paid, maxPay);
+
+        _send(sellToken, msg.sender, received);
+        if (payInEth && msg.value > paid) _send(address(0), msg.sender, msg.value - paid);
     }
 
     /// @notice Withdraws an open order and returns what is left of the locked asset to the maker. Also works
@@ -161,6 +194,19 @@ contract SwapDesk is ReentrancyGuard {
     function isFillable(uint256 id) external view returns (bool) {
         Order storage order = _orders[id];
         return order.status == Status.Open && block.timestamp <= order.expiry;
+    }
+
+    /// @dev Checks and books a fill of `sellAmount` of order `id` by the caller; transfers are left to the caller.
+    function _take(uint256 id, uint256 sellAmount) private returns (Order storage order, uint256 buyAmount) {
+        order = _open(id);
+        if (block.timestamp > order.expiry) revert OrderExpired(id);
+        if (msg.sender == order.maker) revert OwnOrder();
+        buyAmount = _price(order, sellAmount);
+
+        order.sellRemaining -= sellAmount;
+        order.buyRemaining -= buyAmount;
+        order.taker = msg.sender;
+        if (order.sellRemaining == 0) order.status = Status.Filled;
     }
 
     /// @dev The payment for `sellAmount`. The fill that empties the order pays exactly what is still owed. A partial
