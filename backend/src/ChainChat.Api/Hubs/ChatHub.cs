@@ -17,6 +17,9 @@ public sealed record ReactionDto(long MessageId, string ConversationId, string A
 /// <summary>Something about a conversation changed (e.g. a member joined or left) — apps refetch it.</summary>
 public sealed record ConversationUpdatedDto(string ConversationId, string Reason);
 
+/// <summary>The two assets of the order book that changed.</summary>
+public sealed record MarketChangedDto(string[] Assets);
+
 /// <summary>An in-app notification; see <see cref="ChainChat.Infrastructure.Notifications.UserNotification"/> for the kinds.</summary>
 public sealed record NotificationDto(string Kind, string Title, string Body, string? ConversationId, DateTimeOffset CreatedAt);
 
@@ -39,6 +42,9 @@ public interface IChatClient
     Task ReactionChanged(ReactionDto reaction);
 
     Task ConversationUpdated(ConversationUpdatedDto update);
+
+    /// <summary>An order book changed (an order was created, filled in part or whole, or cancelled): apps refetch it.</summary>
+    Task MarketChanged(MarketChangedDto change);
 
     /// <summary>Something to show the user as an in-app banner (funds or a badge received, an announcement, …).</summary>
     Task Notification(NotificationDto notification);
@@ -180,6 +186,13 @@ public sealed class HubUserNotifier(IHubContext<ChatHub, IChatClient> hub, TimeP
         hub.Clients.All.Notification(Present(notification));
 
     private NotificationDto Present(ChainChat.Infrastructure.Notifications.UserNotification n) => new(n.Kind, n.Title, n.Body, n.ConversationId, time.GetUtcNow());
+}
+
+/// <summary>Order books are public to every signed-in user, so a change goes to every connection.</summary>
+public sealed class HubMarketNotifier(IHubContext<ChatHub, IChatClient> hub) : ChainChat.Infrastructure.Indexing.IMarketNotifier
+{
+    public Task MarketChangedAsync(string sellAsset, string buyAsset, CancellationToken ct) =>
+        hub.Clients.All.MarketChanged(new MarketChangedDto([sellAsset, buyAsset]));
 }
 
 public sealed class HubGroupNotifier(IHubContext<ChatHub, IChatClient> hub) : ChainChat.Infrastructure.Indexing.IGroupNotifier

@@ -457,6 +457,14 @@ The indexer mirrors the contract's events for the dashboard and notifies the mak
 
 **Search.** The server stores only ciphertext and cannot search it, so searching happens on the phone over messages it has already decrypted. Inside a chat, a search bar filters the conversation by text and by kind (text, photos, voice, payments, swaps); tapping a result shows it in its place. The Search tab searches across all chats: the app loads the latest 100 messages of every conversation, decrypts them with the senders' keys read from the Registry contract, and filters them the same way. Opening a result jumps to that message in its chat, where it is verified as usual.
 
+### 6.11 Order Book and Partial Fills
+
+SwapDesk version 2 lets an offer be bought in parts, so the open offers of a pair form a small order book.
+
+**Contract.** `fillOrder(id, sellAmount)` buys any part of an open order; `quote(id, sellAmount)` returns its price. A partial fill pays the maker's price rounded up; the fill that empties the order pays exactly what is still owed, so a fully filled order always pays the maker the asked total. A partial fill that would leave nothing owed for the rest is refused (`RemainderTooSmall`). `cancelOrder` returns whatever is left. Every fill emits `OrderFilled(id, maker, taker, sellAmount, buyAmount, sellRemaining)` — one event per trade. `VERSION` is 2; the deploy script replaces a version-1 desk (its orders stay on the chain).
+
+**Server.** The swap indexer keeps each order's remaining amounts and stores every fill as a trade (`swap_fills`). `GET /api/v1/market/pairs`, `/market/book?base=&quote=` and `/market/trades?base=&quote=` serve the pairs, the open orders (asks sell the base, bids buy it) and recent trades; prices are quote per base, in the first of tUSD, CHAT, ETH, tBTC that is in the pair. A `MarketChanged` SignalR event tells apps to refetch. The view decides nothing: apps read an order's terms from the contract before filling it.
+
 ## 7. Data Design
 
 ### 7.1 Storage Responsibilities

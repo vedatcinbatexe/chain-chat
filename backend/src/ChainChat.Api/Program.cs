@@ -33,6 +33,7 @@ try
     builder.Services.AddSingleton<HubMessageLimiter>();
     builder.Services.AddSingleton<ChainChat.Infrastructure.Payments.IPaymentNotifier, HubPaymentNotifier>();
     builder.Services.AddSingleton<ChainChat.Infrastructure.Indexing.IGroupNotifier, HubGroupNotifier>();
+    builder.Services.AddSingleton<ChainChat.Infrastructure.Indexing.IMarketNotifier, HubMarketNotifier>();
     builder.Services.AddSingleton<ChainChat.Infrastructure.Notifications.IUserNotifier, HubUserNotifier>();
 
     var app = builder.Build();
@@ -66,6 +67,7 @@ try
     app.MapAnchoringEndpoints();
     app.MapGroupEndpoints();
     app.MapActivityEndpoints();
+    app.MapMarketEndpoints();
     app.MapExchangeEndpoints();
     app.MapAttachmentEndpoints();
     app.MapAdminEndpoints();

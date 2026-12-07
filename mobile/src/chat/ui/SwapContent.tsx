@@ -11,7 +11,7 @@ import { notify } from '@/notifications/store';
 import { formatSwapAmount, type SwapPayload } from '../swap';
 
 const symbolOf = (side: SwapOrder['sell']) => side.asset?.symbol ?? 'unknown token';
-const amountOf = (side: SwapOrder['sell']) => `${formatSwapAmount(side.amount)} ${symbolOf(side)}`;
+const amountOf = (side: SwapOrder['sell'], amount = side.amount) => `${formatSwapAmount(amount)} ${symbolOf(side)}`;
 
 const timeLeft = (expiresAt: number, now: number) => {
   const minutes = Math.max(0, Math.round((expiresAt - now) / 60_000));
@@ -59,7 +59,9 @@ export function SwapContent({ swap, sender, me, color, nameOf }: Props) {
   // A message can only announce its sender's own order; anything else is someone pointing at another person's offer.
   const genuine = data.maker.toLowerCase() === sender.toLowerCase();
   const need = balances.data?.assets.find((a) => a.symbol === data.buy.asset?.symbol);
-  const canAfford = !!need && need.wei >= data.buy.amount;
+  // Someone may already have bought part of the offer: what is left is what can still be accepted.
+  const partly = data.remaining.sell < data.sell.amount;
+  const canAfford = !!need && need.wei >= data.remaining.buy;
   const unknownToken = !data.sell.asset || !data.buy.asset;
 
   const refresh = () =>
@@ -74,7 +76,7 @@ export function SwapContent({ swap, sender, me, color, nameOf }: Props) {
     setError(null);
     try {
       await fillSwapOrder(system.data!, data);
-      notify({ kind: 'funds', title: 'Swap completed', body: `You gave ${amountOf(data.buy)} and received ${amountOf(data.sell)}.`, route: '/activity' });
+      notify({ kind: 'funds', title: 'Swap completed', body: `You gave ${amountOf(data.buy, data.remaining.buy)} and received ${amountOf(data.sell, data.remaining.sell)}.`, route: '/activity' });
       await refresh();
     } catch (e) {
       console.warn('Accepting the swap failed', e);
@@ -107,7 +109,9 @@ export function SwapContent({ swap, sender, me, color, nameOf }: Props) {
         ? { icon: 'close-circle-outline', text: 'Cancelled by the maker' }
         : data.status === 'expired'
           ? { icon: 'clock-alert-outline', text: mine ? 'Expired — cancel to get your funds back' : 'Expired' }
-          : { icon: 'lock-outline', text: `Open · locked in the contract · ${timeLeft(data.expiresAt, order.dataUpdatedAt)}` };
+          : partly
+            ? { icon: 'chart-pie', text: `Partly bought · ${amountOf(data.sell, data.remaining.sell)} left · ${timeLeft(data.expiresAt, order.dataUpdatedAt)}` }
+            : { icon: 'lock-outline', text: `Open · locked in the contract · ${timeLeft(data.expiresAt, order.dataUpdatedAt)}` };
 
   return (
     <View style={styles.container}>
@@ -154,11 +158,11 @@ export function SwapContent({ swap, sender, me, color, nameOf }: Props) {
       {data.status === 'open' && !mine && (
         <>
           <Button mode="contained-tonal" icon="swap-horizontal" compact onPress={accept} loading={busy === 'accept'} disabled={!!busy || !canAfford || unknownToken}>
-            {busy === 'accept' ? 'Swapping on the blockchain…' : `Accept: give ${amountOf(data.buy)}`}
+            {busy === 'accept' ? 'Swapping on the blockchain…' : `${partly ? 'Take the rest' : 'Accept'}: give ${amountOf(data.buy, data.remaining.buy)}`}
           </Button>
           {!canAfford && !unknownToken && balances.data && (
             <Text variant="labelSmall" style={{ color }}>
-              You do not have {amountOf(data.buy)}.
+              You do not have {amountOf(data.buy, data.remaining.buy)}.
             </Text>
           )}
         </>

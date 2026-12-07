@@ -795,6 +795,85 @@ namespace ChainChat.Infrastructure.Persistence.Migrations
                     b.ToTable("processed_chain_events", (string)null);
                 });
 
+            modelBuilder.Entity("ChainChat.Core.Domain.SwapFill", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("BlockNumber")
+                        .HasColumnType("bigint")
+                        .HasColumnName("block_number");
+
+                    b.Property<BigInteger>("BuyAmount")
+                        .HasColumnType("numeric(78,0)")
+                        .HasColumnName("buy_amount");
+
+                    b.Property<string>("BuyAsset")
+                        .IsRequired()
+                        .HasMaxLength(42)
+                        .HasColumnType("character varying(42)")
+                        .HasColumnName("buy_asset");
+
+                    b.Property<DateTimeOffset>("FilledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("filled_at");
+
+                    b.Property<int>("LogIndex")
+                        .HasColumnType("integer")
+                        .HasColumnName("log_index");
+
+                    b.Property<string>("Maker")
+                        .IsRequired()
+                        .HasMaxLength(42)
+                        .HasColumnType("character varying(42)")
+                        .HasColumnName("maker");
+
+                    b.Property<long>("OrderId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("order_id");
+
+                    b.Property<BigInteger>("SellAmount")
+                        .HasColumnType("numeric(78,0)")
+                        .HasColumnName("sell_amount");
+
+                    b.Property<string>("SellAsset")
+                        .IsRequired()
+                        .HasMaxLength(42)
+                        .HasColumnType("character varying(42)")
+                        .HasColumnName("sell_asset");
+
+                    b.Property<string>("Taker")
+                        .IsRequired()
+                        .HasMaxLength(42)
+                        .HasColumnType("character varying(42)")
+                        .HasColumnName("taker");
+
+                    b.Property<string>("TxHash")
+                        .IsRequired()
+                        .HasMaxLength(66)
+                        .HasColumnType("character varying(66)")
+                        .HasColumnName("tx_hash");
+
+                    b.HasKey("Id")
+                        .HasName("pk_swap_fills");
+
+                    b.HasIndex("FilledAt")
+                        .HasDatabaseName("ix_swap_fills_filled_at");
+
+                    b.HasIndex("OrderId")
+                        .HasDatabaseName("ix_swap_fills_order_id");
+
+                    b.HasIndex("TxHash", "LogIndex")
+                        .IsUnique()
+                        .HasDatabaseName("ix_swap_fills_tx_hash_log_index");
+
+                    b.ToTable("swap_fills", (string)null);
+                });
+
             modelBuilder.Entity("ChainChat.Core.Domain.SwapOrder", b =>
                 {
                     b.Property<long>("Id")
@@ -810,6 +889,10 @@ namespace ChainChat.Infrastructure.Persistence.Migrations
                         .HasMaxLength(42)
                         .HasColumnType("character varying(42)")
                         .HasColumnName("buy_asset");
+
+                    b.Property<BigInteger>("BuyRemaining")
+                        .HasColumnType("numeric(78,0)")
+                        .HasColumnName("buy_remaining");
 
                     b.Property<string>("CloseTxHash")
                         .HasMaxLength(66)
@@ -849,6 +932,10 @@ namespace ChainChat.Infrastructure.Persistence.Migrations
                         .HasMaxLength(42)
                         .HasColumnType("character varying(42)")
                         .HasColumnName("sell_asset");
+
+                    b.Property<BigInteger>("SellRemaining")
+                        .HasColumnType("numeric(78,0)")
+                        .HasColumnName("sell_remaining");
 
                     b.Property<string>("Status")
                         .IsRequired()

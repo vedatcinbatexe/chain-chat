@@ -36,6 +36,8 @@ export async function startChatConnection(queryClient: QueryClient): Promise<voi
       addMessageToCache(queryClient, message);
       void notifyIncomingMessage(queryClient, message);
     });
+    // An order book changed: anything showing market data reads it again.
+    connection.on('MarketChanged', () => queryClient.invalidateQueries({ queryKey: ['market'] }));
     connection.on('MessageDeleted', (message: MessageDto) => replaceMessageInCache(queryClient, message));
     connection.on('Notification', (notification: ServerNotification) => handleServerNotification(queryClient, notification));
     connection.on('PaymentUpdated', (update: { messageId: number; conversationId: string; payment: PaymentDto }) => {

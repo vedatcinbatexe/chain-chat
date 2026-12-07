@@ -13,8 +13,8 @@ const tokens = Object.fromEntries(
 );
 const erc20Abi = parseAbi(['function approve(address spender, uint256 value) returns (bool)', 'function balanceOf(address account) view returns (uint256)']);
 const swapAbi = parseAbi([
-  'function getOrder(uint256 id) view returns ((address maker, address taker, address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry, uint8 status))',
-  'function fillOrder(uint256 id) payable',
+  'function getOrder(uint256 id) view returns ((address maker, address taker, address sellToken, uint256 sellAmount, address buyToken, uint256 buyAmount, uint64 expiry, uint8 status, uint256 sellRemaining, uint256 buyRemaining))',
+  'function fillOrder(uint256 id, uint256 sellAmount) payable',
 ]);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), `[@${name}]`, ...a);
 
@@ -125,7 +125,7 @@ async function myHead(conversationId) {
 const connection = new signalR.HubConnectionBuilder().withUrl(`${API}/hubs/chat`, { accessTokenFactory: getToken }).withAutomaticReconnect({ nextRetryDelayInMilliseconds: () => 2000 }).configureLogging(signalR.LogLevel.Warning).build();
 
 // Live events the bot does not act on (registered so SignalR does not warn about them).
-for (const event of ['PaymentUpdated', 'TypingChanged', 'PresenceChanged', 'ReactionChanged', 'ConversationUpdated']) connection.on(event, () => {});
+for (const event of ['PaymentUpdated', 'TypingChanged', 'PresenceChanged', 'ReactionChanged', 'ConversationUpdated', 'MarketChanged']) connection.on(event, () => {});
 connection.on('MessageDeleted', (m) => log(`✂ message ${m.id} was deleted by its sender — content erased, signed header kept`));
 
 connection.on('MessageReceived', async (m) => {
@@ -231,25 +231,26 @@ connection.on('MessageReceived', async (m) => {
     try {
       const id = BigInt(payment.orderId);
       const order = await chain.readContract({ address: desk, abi: swapAbi, functionName: 'getOrder', args: [id] });
-      const offer = `${show(order.sellAmount, order.sellToken)} for ${show(order.buyAmount, order.buyToken)}`;
+      // Someone may have bought part of it already: the bot takes whatever is left.
+      const offer = `${show(order.sellRemaining, order.sellToken)} for ${show(order.buyRemaining, order.buyToken)}`;
       const balance = order.buyToken === ZERO
         ? await chain.getBalance({ address: account.address })
         : await chain.readContract({ address: order.buyToken, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] });
 
       if (order.maker.toLowerCase() !== m.sender.toLowerCase()) replyText = `🤖 Swap #${id} is not your order, so I will not touch it.`;
       else if (order.status !== 1 || Number(order.expiry) * 1000 < Date.now()) replyText = `🤖 Swap #${id} is no longer open.`;
-      else if (balance < order.buyAmount) replyText = `🤖 I would take ${offer}, but I do not have ${show(order.buyAmount, order.buyToken)}.`;
+      else if (balance < order.buyRemaining) replyText = `🤖 I would take ${offer}, but I do not have ${show(order.buyRemaining, order.buyToken)}.`;
       else {
         log(`  swap #${id}: ${offer} — accepting`);
         const wallet = viem.createWalletClient({ account, chain: anvil, transport: viem.http(RPC) });
         if (order.buyToken !== ZERO) {
-          await chain.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: order.buyToken, abi: erc20Abi, functionName: 'approve', args: [desk, order.buyAmount] }) });
+          await chain.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: order.buyToken, abi: erc20Abi, functionName: 'approve', args: [desk, order.buyRemaining] }) });
         }
-        const hash = await wallet.writeContract({ address: desk, abi: swapAbi, functionName: 'fillOrder', args: [id], value: order.buyToken === ZERO ? order.buyAmount : 0n });
+        const hash = await wallet.writeContract({ address: desk, abi: swapAbi, functionName: 'fillOrder', args: [id, order.sellRemaining], value: order.buyToken === ZERO ? order.buyRemaining : 0n });
         const receipt = await chain.waitForTransactionReceipt({ hash });
         log(`  swap #${id}: ${receipt.status} in block ${receipt.blockNumber}`);
         replyText = receipt.status === 'success'
-          ? `🤖 Deal! I accepted swap #${id}: I gave ${show(order.buyAmount, order.buyToken)} and received ${show(order.sellAmount, order.sellToken)} (block ${receipt.blockNumber}).`
+          ? `🤖 Deal! I accepted swap #${id}: I gave ${show(order.buyRemaining, order.buyToken)} and received ${show(order.sellRemaining, order.sellToken)} (block ${receipt.blockNumber}).`
           : `🤖 I tried to accept swap #${id}, but the transaction was reverted.`;
       }
     } catch (error) {

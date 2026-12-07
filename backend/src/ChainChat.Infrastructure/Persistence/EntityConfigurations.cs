@@ -280,9 +280,30 @@ internal sealed class SwapOrderConfiguration : IEntityTypeConfiguration<SwapOrde
         b.Property(o => o.BuyAsset).HasMaxLength(Len.Address);
         b.Property(o => o.SellAmount).HasColumnType("numeric(78,0)");
         b.Property(o => o.BuyAmount).HasColumnType("numeric(78,0)");
+        b.Property(o => o.SellRemaining).HasColumnType("numeric(78,0)");
+        b.Property(o => o.BuyRemaining).HasColumnType("numeric(78,0)");
         b.Property(o => o.CreateTxHash).HasMaxLength(Len.Hash);
         b.Property(o => o.CloseTxHash).HasMaxLength(Len.Hash);
         b.HasIndex(o => o.Maker);
         b.HasIndex(o => o.Status);
+    }
+}
+
+internal sealed class SwapFillConfiguration : IEntityTypeConfiguration<SwapFill>
+{
+    public void Configure(EntityTypeBuilder<SwapFill> b)
+    {
+        b.HasKey(f => f.Id);
+        b.Property(f => f.Maker).HasMaxLength(Len.Address);
+        b.Property(f => f.Taker).HasMaxLength(Len.Address);
+        b.Property(f => f.SellAsset).HasMaxLength(Len.Address);
+        b.Property(f => f.BuyAsset).HasMaxLength(Len.Address);
+        b.Property(f => f.SellAmount).HasColumnType("numeric(78,0)");
+        b.Property(f => f.BuyAmount).HasColumnType("numeric(78,0)");
+        b.Property(f => f.TxHash).HasMaxLength(Len.Hash);
+        // One row per event, even if a batch is indexed twice.
+        b.HasIndex(f => new { f.TxHash, f.LogIndex }).IsUnique();
+        b.HasIndex(f => f.OrderId);
+        b.HasIndex(f => f.FilledAt);
     }
 }

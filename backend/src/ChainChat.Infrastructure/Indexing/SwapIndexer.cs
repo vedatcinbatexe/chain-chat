@@ -40,7 +40,7 @@ public sealed class SwapOrderCreatedEvent : IEventDTO
     public ulong Expiry { get; set; }
 }
 
-/// <summary>SwapDesk.OrderFilled(uint256 indexed id, address indexed maker, address indexed taker)</summary>
+/// <summary>SwapDesk.OrderFilled(uint256 indexed id, address indexed maker, address indexed taker, uint256 sellAmount, uint256 buyAmount, uint256 sellRemaining)</summary>
 [Event("OrderFilled")]
 public sealed class SwapOrderFilledEvent : IEventDTO
 {
@@ -52,9 +52,18 @@ public sealed class SwapOrderFilledEvent : IEventDTO
 
     [Parameter("address", "taker", 3, true)]
     public string Taker { get; set; } = "";
+
+    [Parameter("uint256", "sellAmount", 4, false)]
+    public BigInteger SellAmount { get; set; }
+
+    [Parameter("uint256", "buyAmount", 5, false)]
+    public BigInteger BuyAmount { get; set; }
+
+    [Parameter("uint256", "sellRemaining", 6, false)]
+    public BigInteger SellRemaining { get; set; }
 }
 
-/// <summary>SwapDesk.OrderCancelled(uint256 indexed id, address indexed maker)</summary>
+/// <summary>SwapDesk.OrderCancelled(uint256 indexed id, address indexed maker, uint256 refunded)</summary>
 [Event("OrderCancelled")]
 public sealed class SwapOrderCancelledEvent : IEventDTO
 {
@@ -63,12 +72,26 @@ public sealed class SwapOrderCancelledEvent : IEventDTO
 
     [Parameter("address", "maker", 2, true)]
     public string Maker { get; set; } = "";
+
+    [Parameter("uint256", "refunded", 3, false)]
+    public BigInteger Refunded { get; set; }
+}
+
+/// <summary>Tells apps that an order book changed (implemented by the API with SignalR).</summary>
+public interface IMarketNotifier
+{
+    Task MarketChangedAsync(string sellAsset, string buyAsset, CancellationToken ct);
+}
+
+public sealed class NullMarketNotifier : IMarketNotifier
+{
+    public Task MarketChangedAsync(string sellAsset, string buyAsset, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>
-/// Mirrors the SwapDesk contract's orders (SDD §6.9) for the dashboard, and tells a maker when their offer was
-/// taken. The contract settles swaps by itself; this copy decides nothing, and apps read an order's state from
-/// the chain.
+/// Mirrors the SwapDesk contract's orders and every fill (SDD §6.9, §6.11) — the order books and trade history
+/// apps show — and tells a maker when someone bought from their offer. The contract settles swaps by itself; this
+/// copy decides nothing, and apps read an order's state from the chain before filling it.
 /// </summary>
 public sealed class SwapIndexer(
     IServiceScopeFactory scopes,
@@ -76,6 +99,7 @@ public sealed class SwapIndexer(
     ContractDeployments deployments,
     AssetCatalog catalog,
     IUserNotifier users,
+    IMarketNotifier market,
     IOptions<IndexerOptions> options,
     TimeProvider time,
     ILogger<SwapIndexer> logger) : ContractEventIndexer(scopes, chain, deployments, options, time, logger)
@@ -114,29 +138,61 @@ public sealed class SwapIndexer(
             BuyAmount = e.BuyAmount,
             ExpiresAt = DateTimeOffset.FromUnixTimeSeconds((long)Math.Min(e.Expiry, (ulong)DateTimeOffset.MaxValue.ToUnixTimeSeconds())),
             Status = SwapOrderStatus.Open,
+            SellRemaining = e.SellAmount,
+            BuyRemaining = e.BuyAmount,
             CreateTxHash = log.TransactionHash.ToLowerInvariant(),
             CreatedAt = Time.GetUtcNow(),
         });
+        await market.MarketChangedAsync(SymbolOf(e.SellToken), SymbolOf(e.BuyToken), ct);
     }
 
     private async Task OnFilledAsync(ChainChatDbContext db, SwapOrderFilledEvent e, FilterLog log, CancellationToken ct)
     {
         var id = (long)e.Id;
+        var txHash = log.TransactionHash.ToLowerInvariant();
+        var logIndex = (int)log.LogIndex.Value;
+        if (db.SwapFills.Local.Any(f => f.TxHash == txHash && f.LogIndex == logIndex) ||
+            await db.SwapFills.AnyAsync(f => f.TxHash == txHash && f.LogIndex == logIndex, ct)) return;
+
         // Created in the same batch and not saved yet, or in the database from an earlier one.
         var order = db.SwapOrders.Local.FirstOrDefault(o => o.Id == id) ?? await db.SwapOrders.FirstOrDefaultAsync(o => o.Id == id, ct);
         if (order is null || order.Status != SwapOrderStatus.Open) return;
 
-        order.Status = SwapOrderStatus.Filled;
-        order.Taker = EthAddress.Normalize(e.Taker);
-        order.CloseTxHash = log.TransactionHash.ToLowerInvariant();
-        order.ClosedAt = Time.GetUtcNow();
+        var taker = EthAddress.Normalize(e.Taker);
+        order.Taker = taker;
+        order.SellRemaining = e.SellRemaining;
+        order.BuyRemaining = e.SellRemaining == 0 ? 0 : order.BuyRemaining - e.BuyAmount;
+        if (e.SellRemaining == 0)
+        {
+            order.Status = SwapOrderStatus.Filled;
+            order.CloseTxHash = txHash;
+            order.ClosedAt = Time.GetUtcNow();
+        }
 
-        var taker = await db.Users.AsNoTracking().Where(u => u.Address == order.Taker).Select(u => u.Username).FirstOrDefaultAsync(ct);
-        var received = Format(order.BuyAmount, order.BuyAsset);
-        var gave = Format(order.SellAmount, order.SellAsset);
-        await users.NotifyAsync(order.Maker, new UserNotification(
-            "SwapFilled", "Your swap offer was accepted", $"{(taker is null ? "Someone" : $"@{taker}")} took it: you received {received} for {gave}."), ct);
-        Logger.LogInformation("Swap order {Id} filled: {Maker} gave {Gave}, {Taker} gave {Received}", id, order.Maker, gave, order.Taker, received);
+        db.SwapFills.Add(new SwapFill
+        {
+            OrderId = id,
+            Maker = order.Maker,
+            Taker = taker,
+            SellAsset = order.SellAsset,
+            SellAmount = e.SellAmount,
+            BuyAsset = order.BuyAsset,
+            BuyAmount = e.BuyAmount,
+            TxHash = txHash,
+            LogIndex = logIndex,
+            BlockNumber = (long)log.BlockNumber.Value,
+            FilledAt = Time.GetUtcNow(),
+        });
+
+        var takerName = await db.Users.AsNoTracking().Where(u => u.Address == taker).Select(u => u.Username).FirstOrDefaultAsync(ct);
+        var who = takerName is null ? "Someone" : $"@{takerName}";
+        var received = Format(e.BuyAmount, order.BuyAsset);
+        var gave = Format(e.SellAmount, order.SellAsset);
+        await users.NotifyAsync(order.Maker, e.SellRemaining == 0
+            ? new UserNotification("SwapFilled", "Your swap offer was completed", $"{who} took {(e.SellAmount == order.SellAmount ? "it" : "the rest")}: you received {received} for {gave}.")
+            : new UserNotification("SwapFilled", "Part of your swap offer was taken", $"{who} bought {gave} for {received}. {Format(e.SellRemaining, order.SellAsset)} is still for sale."), ct);
+        await market.MarketChangedAsync(order.SellAsset, order.BuyAsset, ct);
+        Logger.LogInformation("Swap order {Id} filled: {Taker} bought {Gave} for {Received}, {Remaining} left", id, taker, gave, received, e.SellRemaining);
     }
 
     private async Task OnCancelledAsync(ChainChatDbContext db, SwapOrderCancelledEvent e, FilterLog log, CancellationToken ct)
@@ -146,8 +202,11 @@ public sealed class SwapIndexer(
         if (order is null || order.Status != SwapOrderStatus.Open) return;
 
         order.Status = SwapOrderStatus.Cancelled;
+        order.SellRemaining = 0;
+        order.BuyRemaining = 0;
         order.CloseTxHash = log.TransactionHash.ToLowerInvariant();
         order.ClosedAt = Time.GetUtcNow();
+        await market.MarketChangedAsync(order.SellAsset, order.BuyAsset, ct);
     }
 
     private string Format(BigInteger wei, string symbol) => catalog.Find(symbol) is { } asset ? AssetTransferService.Format(wei, asset) : $"{wei} of {symbol}";
