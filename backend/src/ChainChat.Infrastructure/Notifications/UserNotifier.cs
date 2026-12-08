@@ -5,7 +5,7 @@ namespace ChainChat.Infrastructure.Notifications;
 /// and not stored: a notification is a hint, the facts behind it (balances, badges, membership) are on the chain
 /// or in the conversation list.
 /// </summary>
-/// <param name="Kind">FundsReceived · BadgeReceived · RemovedFromGroup · AccountBlocked · AccountUnblocked · Announcement.</param>
+/// <param name="Kind">FundsReceived · BadgeReceived · OrderFilled · RemovedFromGroup · AccountBlocked · AccountUnblocked · Announcement.</param>
 /// <param name="ConversationId">The group the notification is about, if any.</param>
 public sealed record UserNotification(string Kind, string Title, string Body, string? ConversationId = null);
 

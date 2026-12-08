@@ -31,6 +31,8 @@ interface Props {
   visible: boolean;
   initialSide: Side;
   initialType?: OrderType;
+  /** A limit price to start with, e.g. from a tapped order book level. */
+  initialPrice?: string;
   base: string;
   quote: string;
   onDismiss: () => void;
@@ -46,7 +48,7 @@ interface Props {
  *   marketable limit order: the engine matches the orders at that price or better, the phone fills them first, and
  *   only the rest is placed on the book — so it never trades worse than the limit.
  */
-export function TradeSheet({ visible, initialSide, initialType = 'market', base, quote, onDismiss }: Props) {
+export function TradeSheet({ visible, initialSide, initialType = 'market', initialPrice = '', base, quote, onDismiss }: Props) {
   const theme = useTheme();
   const colors = useMarketColors();
   const queryClient = useQueryClient();
@@ -57,9 +59,9 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', base,
   const [side, setSide] = useState<Side>(initialSide);
   const [type, setType] = useState<OrderType>(initialType);
   const [text, setText] = useState('');
-  const [priceText, setPriceText] = useState('');
+  const [priceText, setPriceText] = useState(initialPrice);
   const [debounced, setDebounced] = useState('');
-  const [debouncedPrice, setDebouncedPrice] = useState('');
+  const [debouncedPrice, setDebouncedPrice] = useState(initialPrice);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

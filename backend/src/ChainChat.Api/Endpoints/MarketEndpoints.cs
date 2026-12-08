@@ -18,12 +18,6 @@ namespace ChainChat.Api.Endpoints;
 /// </summary>
 public static class MarketEndpoints
 {
-    /// <summary>
-    /// Prices are quoted in the first of these that is in the pair, fiat first: "1 BTC = 4,200,000 TRY",
-    /// "1 USD = 42 TRY", "1 ETH = 3,600 USD", "1 ETH = 36,000 CHAT".
-    /// </summary>
-    internal static readonly string[] QuotePriority = ["TRY", "USD", "CHAT", "ETH", "BTC"];
-
     public sealed record MarketPair(string Base, string Quote, int OpenOrders, int Trades, double? LastPrice, DateTimeOffset? LastTradeAt);
 
     /// <param name="Side">"ask" sells the base (a taker buys it), "bid" buys the base (a taker sells it).</param>
@@ -52,28 +46,23 @@ public static class MarketEndpoints
         string Side, string Base, string Quote, string Requested, string BaseAmount, string QuoteAmount,
         double AveragePrice, bool Complete, IReadOnlyList<QuoteLeg> Legs);
 
+    /// <summary>One of the caller's own fills, seen from their side.</summary>
+    /// <param name="Side">"buy" when the caller received the base, "sell" when they gave it.</param>
+    /// <param name="Role">"taker" when the caller filled someone's order, "maker" when their order was filled.</param>
+    public sealed record MyTrade(
+        long OrderId, string Base, string Quote, string Side, string Role, string Counterparty, string? CounterpartyUsername,
+        string BaseAmount, string QuoteAmount, double Price, string TxHash, DateTimeOffset FilledAt);
+
     public static void MapMarketEndpoints(this WebApplication app)
     {
         var market = app.MapGroup("/api/v1/market").RequireAuthorization().WithTags("Market");
         market.MapGet("/pairs", ListPairs).WithSummary("Every pair that has had a swap order, with open orders and the last price");
         market.MapGet("/book", GetBook).WithSummary("Open orders of one pair: asks (selling the base) and bids (buying it)");
         market.MapGet("/trades", ListTrades).WithSummary("Recent fills of one pair, newest first");
+        market.MapGet("/history", MyHistory).WithSummary("The caller's own fills, as maker or taker, newest first; optionally of one pair");
         market.MapGet("/prices", Prices).WithSummary("What each asset is worth in USD and TRY, from the last trades of its pairs");
         market.MapGet("/quote", Quote).WithSummary("Matches a buy or sell against the best open orders (within an optional price limit); the app settles the legs in one transaction");
     }
-
-    /// <summary>The base and quote of the pair made of two assets.</summary>
-    internal static (string Base, string Quote) Orient(string a, string b)
-    {
-        int Rank(string symbol) => Array.FindIndex(QuotePriority, s => string.Equals(s, symbol, StringComparison.OrdinalIgnoreCase)) is var i and >= 0 ? i : int.MaxValue;
-        var (ra, rb) = (Rank(a), Rank(b));
-        var aIsQuote = ra != rb ? ra < rb : string.CompareOrdinal(a, b) < 0;
-        return aIsQuote ? (b, a) : (a, b);
-    }
-
-    /// <summary>Quote per one base, both converted from their smallest units.</summary>
-    internal static double PriceOf(BigInteger quoteAmount, BigInteger baseAmount, int quoteDecimals, int baseDecimals) =>
-        baseAmount.IsZero ? 0 : (double)quoteAmount / (double)baseAmount * Math.Pow(10, baseDecimals - quoteDecimals);
 
     private static int DecimalsOf(AssetCatalog catalog, string symbol) => catalog.Find(symbol)?.Decimals ?? 18;
 
@@ -101,16 +90,16 @@ public static class MarketEndpoints
         var fills = await db.SwapFills.AsNoTracking().OrderByDescending(f => f.Id).Select(f => new { f.SellAsset, f.BuyAsset, f.SellAmount, f.BuyAmount, f.FilledAt }).ToListAsync(ct);
 
         var pairs = orders
-            .GroupBy(o => Orient(o.SellAsset, o.BuyAsset))
+            .GroupBy(o => MarketPairs.Orient(o.SellAsset, o.BuyAsset))
             .Select(g =>
             {
                 var (baseAsset, quote) = g.Key;
-                var pairFills = fills.Where(f => Orient(f.SellAsset, f.BuyAsset) == g.Key).ToList();
+                var pairFills = fills.Where(f => MarketPairs.Orient(f.SellAsset, f.BuyAsset) == g.Key).ToList();
                 var last = pairFills.FirstOrDefault();
                 var (bd, qd) = (DecimalsOf(catalog, baseAsset), DecimalsOf(catalog, quote));
                 double? lastPrice = last is null ? null : last.SellAsset == baseAsset
-                    ? PriceOf(last.BuyAmount, last.SellAmount, qd, bd)
-                    : PriceOf(last.SellAmount, last.BuyAmount, qd, bd);
+                    ? MarketPairs.PriceOf(last.BuyAmount, last.SellAmount, qd, bd)
+                    : MarketPairs.PriceOf(last.SellAmount, last.BuyAmount, qd, bd);
                 return new MarketPair(baseAsset, quote, g.Count(o => o.Status == SwapOrderStatus.Open && o.ExpiresAt > now), pairFills.Count, lastPrice, last?.FilledAt);
             })
             .OrderByDescending(p => p.OpenOrders)
@@ -142,7 +131,7 @@ public static class MarketEndpoints
                 Wei(ask ? o.SellRemaining : o.BuyRemaining),
                 Wei(ask ? o.BuyRemaining : o.SellRemaining),
                 Wei(ask ? o.SellAmount : o.BuyAmount),
-                ask ? PriceOf(o.BuyAmount, o.SellAmount, qd, bd) : PriceOf(o.SellAmount, o.BuyAmount, qd, bd),
+                ask ? MarketPairs.PriceOf(o.BuyAmount, o.SellAmount, qd, bd) : MarketPairs.PriceOf(o.SellAmount, o.BuyAmount, qd, bd),
                 o.ExpiresAt,
                 o.CreatedAt);
         }
@@ -180,9 +169,46 @@ public static class MarketEndpoints
                 names.GetValueOrDefault(f.Taker),
                 Wei(baseAmount),
                 Wei(quoteAmount),
-                PriceOf(quoteAmount, baseAmount, qd, bd),
+                MarketPairs.PriceOf(quoteAmount, baseAmount, qd, bd),
                 f.TxHash,
                 f.FilledAt);
+        }).ToList());
+    }
+
+    /// <summary>
+    /// The caller's trade history (SDD §6.11): every fill where they took an order or their order was taken, priced
+    /// in the pair's quote asset. Pass <paramref name="base"/> and <paramref name="quote"/> for one pair only.
+    /// </summary>
+    private static async Task<IResult> MyHistory(string? @base, string? quote, int? limit, HttpContext context, ChainChatDbContext db, AssetCatalog catalog, CancellationToken ct)
+    {
+        var me = EthAddress.Normalize(context.User.WalletAddress());
+        var take = Math.Clamp(limit ?? 100, 1, 500);
+        var query = db.SwapFills.AsNoTracking().Where(f => f.Maker == me || f.Taker == me);
+        if (!string.IsNullOrWhiteSpace(@base) && !string.IsNullOrWhiteSpace(quote))
+        {
+            var (b, q) = (Canonical(catalog, @base), Canonical(catalog, quote));
+            query = query.Where(f => (f.SellAsset == b && f.BuyAsset == q) || (f.SellAsset == q && f.BuyAsset == b));
+        }
+        var fills = await query.OrderByDescending(f => f.Id).Take(take).ToListAsync(ct);
+        var names = await UsernamesAsync(db, fills.SelectMany(f => new[] { f.Maker, f.Taker }), ct);
+
+        return Results.Ok(fills.Select(f =>
+        {
+            var (b, q) = MarketPairs.Orient(f.SellAsset, f.BuyAsset);
+            var taker = f.Taker == me;
+            // The taker received the order's sell asset; the maker received its buy asset.
+            var received = taker ? f.SellAsset : f.BuyAsset;
+            var (baseAmount, quoteAmount) = f.SellAsset == b ? (f.SellAmount, f.BuyAmount) : (f.BuyAmount, f.SellAmount);
+            var other = taker ? f.Maker : f.Taker;
+            return new MyTrade(
+                f.OrderId, b, q,
+                received == b ? "buy" : "sell",
+                taker ? "taker" : "maker",
+                EthAddress.ToChecksum(other),
+                names.GetValueOrDefault(other),
+                Wei(baseAmount), Wei(quoteAmount),
+                MarketPairs.PriceOf(quoteAmount, baseAmount, DecimalsOf(catalog, q), DecimalsOf(catalog, b)),
+                f.TxHash, f.FilledAt);
         }).ToList());
     }
 
@@ -224,7 +250,7 @@ public static class MarketEndpoints
         {
             // An order's price in quote per base: asks sell the base, bids sell the quote. A hair of tolerance so a
             // limit typed from the book's rounded price still includes that order.
-            double PriceOfOrder(SwapOrder o) => buying ? PriceOf(o.BuyAmount, o.SellAmount, qd, bd) : PriceOf(o.SellAmount, o.BuyAmount, qd, bd);
+            double PriceOfOrder(SwapOrder o) => buying ? MarketPairs.PriceOf(o.BuyAmount, o.SellAmount, qd, bd) : MarketPairs.PriceOf(o.SellAmount, o.BuyAmount, qd, bd);
             var tolerance = cap * 1e-9;
             orders = orders.Where(o => buying ? PriceOfOrder(o) <= cap + tolerance : PriceOfOrder(o) >= cap - tolerance).ToList();
         }
@@ -239,13 +265,13 @@ public static class MarketEndpoints
         var legs = match.Legs.Select(l =>
         {
             var o = byId[l.OrderId];
-            var price = buying ? PriceOf(l.Pay, l.SellAmount, qd, bd) : PriceOf(l.SellAmount, l.Pay, qd, bd);
+            var price = buying ? MarketPairs.PriceOf(l.Pay, l.SellAmount, qd, bd) : MarketPairs.PriceOf(l.SellAmount, l.Pay, qd, bd);
             return new QuoteLeg(l.OrderId, EthAddress.ToChecksum(o.Maker), names.GetValueOrDefault(o.Maker), Wei(l.SellAmount), Wei(l.Pay), price);
         }).ToList();
 
         return Results.Ok(new MarketQuote(
             side, b, q, Wei(requested), Wei(baseAmount), Wei(quoteAmount),
-            PriceOf(quoteAmount, baseAmount, qd, bd), baseAmount == requested, legs));
+            MarketPairs.PriceOf(quoteAmount, baseAmount, qd, bd), baseAmount == requested, legs));
     }
 
     /// <summary>The catalog's spelling of a symbol (so "try" finds TRY); anything else is used as given.</summary>
