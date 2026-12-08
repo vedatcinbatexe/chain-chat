@@ -2,9 +2,10 @@ import { HubConnectionState, type HubConnection } from '@microsoft/signalr';
 import type { QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import { conversationsQueryKey, messagesQueryKey, type MessageDto, type PaymentDto } from '@/api/conversations';
+import { conversationsQueryKey, messagesQueryKey, receiptsQueryKey, type MessageDto, type PaymentDto, type ReceiptEntry } from '@/api/conversations';
 import { createHubConnection } from '@/api/realtime';
 import { handleServerNotification, notifyIncomingMessage, type ServerNotification } from '@/notifications/incoming';
+import { useWalletStore } from '@/wallet/walletStore';
 import { useLiveStore } from './liveStore';
 
 export type ChatConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
@@ -28,6 +29,14 @@ export function replaceMessageInCache(queryClient: QueryClient, message: Message
   queryClient.invalidateQueries({ queryKey: conversationsQueryKey });
 }
 
+/**
+ * Tells the server how far this phone got in a conversation (SDD §6.13): MarkDelivered when messages arrive, MarkRead
+ * while the chat is open. Best effort — a missed report is repeated by the next one, since bookmarks only move forward.
+ */
+export function reportReceipt(method: 'MarkDelivered' | 'MarkRead', conversationId: string, upTo: number) {
+  if (connection?.state === HubConnectionState.Connected) connection.invoke(method, conversationId, upTo).catch(() => undefined);
+}
+
 /** Opens the app's single real-time connection to /hubs/chat (SDD §9). Safe to call more than once. */
 export async function startChatConnection(queryClient: QueryClient): Promise<void> {
   if (!connection) {
@@ -35,6 +44,21 @@ export async function startChatConnection(queryClient: QueryClient): Promise<voi
     connection.on('MessageReceived', (message: MessageDto) => {
       addMessageToCache(queryClient, message);
       void notifyIncomingMessage(queryClient, message);
+      // It reached this phone: the sender's tick turns into a double tick.
+      const me = useWalletStore.getState().address;
+      if (me && message.sender.toLowerCase() !== me.toLowerCase()) reportReceipt('MarkDelivered', message.conversationId, message.id);
+    });
+    connection.on('ReceiptChanged', (change: Omit<ReceiptEntry, 'username'> & { conversationId: string }) => {
+      let known = false;
+      queryClient.setQueryData<ReceiptEntry[]>(receiptsQueryKey(change.conversationId), (previous) =>
+        previous?.map((entry) => {
+          if (entry.address.toLowerCase() !== change.address.toLowerCase()) return entry;
+          known = true;
+          return { ...entry, deliveredUpTo: change.deliveredUpTo, readUpTo: change.readUpTo };
+        }),
+      );
+      if (!known) queryClient.invalidateQueries({ queryKey: receiptsQueryKey(change.conversationId) });
+      queryClient.invalidateQueries({ queryKey: conversationsQueryKey });
     });
     // An order book changed: anything showing market data reads it again.
     connection.on('MarketChanged', () => queryClient.invalidateQueries({ queryKey: ['market'] }));

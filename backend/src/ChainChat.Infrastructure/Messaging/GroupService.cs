@@ -129,14 +129,18 @@ public sealed class GroupService(ChainChatDbContext db, TimeProvider time, Chain
         var activeCount = await db.Participants.CountAsync(p => p.ConversationId == group.ConversationId && p.RemovedAt == null, ct);
         if (activeCount >= group.MaxMembers) throw new GroupException("GroupFull", 409);
 
+        // Messages from before joining were not encrypted for the new member: they start out read (SDD §6.13).
+        var newest = await ReceiptService.NewestMessageIdAsync(db, group.ConversationId, ct);
         if (participant is null)
         {
-            db.Participants.Add(new Participant { ConversationId = group.ConversationId, Address = me, JoinedAt = time.GetUtcNow() });
+            db.Participants.Add(new Participant { ConversationId = group.ConversationId, Address = me, JoinedAt = time.GetUtcNow(), DeliveredUpTo = newest, ReadUpTo = newest });
         }
         else
         {
             participant.RemovedAt = null; // rejoining after leaving
             participant.JoinedAt = time.GetUtcNow();
+            participant.DeliveredUpTo = Math.Max(participant.DeliveredUpTo, newest);
+            participant.ReadUpTo = Math.Max(participant.ReadUpTo, newest);
         }
         await db.SaveChangesAsync(ct);
         return (await GetAsync(me, group.ConversationId, ct), true);

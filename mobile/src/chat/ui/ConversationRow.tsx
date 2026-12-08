@@ -8,6 +8,7 @@ import { decrypt, decryptGroupMessage, isGroupMessageFor } from '@/crypto';
 import { getEncryptionKeyPair, useWalletStore } from '@/wallet/walletStore';
 import { useIsOnline } from '../liveStore';
 import { messageBody } from '../content';
+import { deliveryState, READ_BLUE } from '../receipts';
 import { useMemberKeys } from '../useMemberKeys';
 import { formatMessageTime } from '../usePeer';
 
@@ -41,6 +42,9 @@ export function ConversationRow({ conversation }: { conversation: ConversationSu
   const preview = !last ? (isGroup ? 'No messages yet — say hello' : 'No messages yet') : deleted ? `${author}🚫 Message deleted` : beforeJoining ? 'You joined — say hello' : body === null ? '🔒 Encrypted message' : `${author}${body}`;
 
   const title = isGroup ? conversation.group!.name : `@${conversation.peer!.username}`;
+  const unread = conversation.unreadCount;
+  // Ticks on the user's own last message: has it reached, or been read by, everyone else?
+  const delivery = mine && last && !deleted ? deliveryState(last.id, { deliveredUpTo: conversation.othersDeliveredUpTo, readUpTo: conversation.othersReadUpTo }) : null;
   const open = () =>
     isGroup
       ? router.push({ pathname: '/group/[id]', params: { id: conversation.id } })
@@ -55,11 +59,11 @@ export function ConversationRow({ conversation }: { conversation: ConversationSu
       )}
       <View style={styles.text}>
         <View style={styles.line}>
-          <Text variant="titleMedium" style={styles.title} numberOfLines={1}>
+          <Text variant="titleMedium" style={[styles.title, unread > 0 && styles.unreadTitle]} numberOfLines={1}>
             {title}
           </Text>
           {last && (
-            <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }}>
+            <Text variant="labelSmall" style={{ color: unread > 0 ? theme.colors.primary : theme.colors.onSurfaceVariant, fontWeight: unread > 0 ? '700' : '400' }}>
               {formatMessageTime(Number(last.clientTimestamp))}
             </Text>
           )}
@@ -73,9 +77,23 @@ export function ConversationRow({ conversation }: { conversation: ConversationSu
               </Text>
             </View>
           )}
-          <Text variant="bodyMedium" style={[styles.preview, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
+          {delivery && (
+            <Icon
+              source={delivery === 'sent' ? 'check' : 'check-all'}
+              size={16}
+              color={delivery === 'read' ? READ_BLUE : theme.colors.onSurfaceVariant}
+            />
+          )}
+          <Text variant="bodyMedium" style={[styles.preview, { color: unread > 0 ? theme.colors.onSurface : theme.colors.onSurfaceVariant }, unread > 0 && styles.unreadPreview]} numberOfLines={1}>
             {preview}
           </Text>
+          {unread > 0 && (
+            <View style={[styles.badge, { backgroundColor: theme.colors.primary }]} accessibilityLabel={`${unread} unread`}>
+              <Text variant="labelSmall" style={[styles.badgeText, { color: theme.colors.onPrimary }]}>
+                {unread > 99 ? '99+' : unread}
+              </Text>
+            </View>
+          )}
         </View>
       </View>
     </Pressable>
@@ -88,5 +106,9 @@ const styles = StyleSheet.create({
   line: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { flex: 1, fontWeight: '600' },
   preview: { flex: 1 },
+  unreadTitle: { fontWeight: '800' },
+  unreadPreview: { fontWeight: '600' },
+  badge: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  badgeText: { fontWeight: '700', fontSize: 11 },
   members: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10 },
 });

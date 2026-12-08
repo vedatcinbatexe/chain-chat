@@ -6,6 +6,7 @@ import type { ReactionSummary } from '@/api/conversations';
 import { parsePaymentPayload } from '../payment';
 import { messageBody } from '../content';
 import { parseImagePayload } from '../image';
+import { READ_BLUE, type DeliveryState } from '../receipts';
 import { parseReplyPayload } from '../reply';
 import { parseSwapPayload } from '../swap';
 import { parseVoicePayload } from '../voice';
@@ -31,14 +32,23 @@ export interface PendingMessage {
 export type Row =
   | { kind: 'message'; message: VerifiedMessage; groupedWithNext: boolean; firstOfRun: boolean }
   | { kind: 'pending'; pending: PendingMessage }
-  | { kind: 'day'; label: string; key: string };
+  | { kind: 'day'; label: string; key: string; unread?: boolean };
 
-/** Chronological messages → rows for an inverted list (newest first), with day separators and grouping. */
-export function buildRows(messages: VerifiedMessage[], pending: PendingMessage[]): Row[] {
+/**
+ * Chronological messages → rows for an inverted list (newest first), with day separators and grouping. With
+ * `unreadAfter` (the user's read bookmark when the chat was opened), a "New messages" divider goes before the first
+ * message from someone else after it.
+ */
+export function buildRows(messages: VerifiedMessage[], pending: PendingMessage[], unreadAfter: number | null = null): Row[] {
   const chronological: Row[] = [];
   let lastDay = '';
+  let dividerPlaced = unreadAfter === null;
 
   messages.forEach((message, index) => {
+    if (!dividerPlaced && !message.mine && message.dto.id > unreadAfter!) {
+      chronological.push({ kind: 'day', label: 'New messages', key: 'unread', unread: true });
+      dividerPlaced = true;
+    }
     const time = Number(message.dto.clientTimestamp);
     const day = new Date(time).toDateString();
     const newDay = day !== lastDay;
@@ -73,8 +83,19 @@ function dayLabel(milliseconds: number): string {
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
 }
 
-export function DaySeparator({ label }: { label: string }) {
+export function DaySeparator({ label, unread }: { label: string; unread?: boolean }) {
   const theme = useTheme();
+  if (unread) {
+    return (
+      <View style={styles.unreadSeparator} accessibilityRole="header">
+        <View style={[styles.unreadLine, { backgroundColor: theme.colors.primary }]} />
+        <Text variant="labelMedium" style={[styles.unreadLabel, { color: theme.colors.primary }]}>
+          {label}
+        </Text>
+        <View style={[styles.unreadLine, { backgroundColor: theme.colors.primary }]} />
+      </View>
+    );
+  }
   return (
     <View style={styles.daySeparator}>
       <Text variant="labelSmall" style={[styles.dayLabel, { backgroundColor: theme.colors.surfaceVariant, color: theme.colors.onSurfaceVariant }]}>
@@ -109,9 +130,11 @@ interface BubbleProps {
   onPressQuote?: (messageId: number) => void;
   /** Marks the message the user jumped to. */
   highlighted?: boolean;
+  /** For the user's own messages: sent, delivered to everyone else, or read by everyone else (SDD §6.13). */
+  delivery?: DeliveryState | null;
 }
 
-export function MessageBubble({ message, groupedWithNext, senderLabel, senderName, recipient, me, onPress, onLongPress, onToggleReaction, onShowReactions, reactions: liveReactions, nameOf, quote, onPressQuote, highlighted }: BubbleProps) {
+export function MessageBubble({ message, groupedWithNext, senderLabel, senderName, recipient, me, onPress, onLongPress, onToggleReaction, onShowReactions, reactions: liveReactions, nameOf, quote, onPressQuote, highlighted, delivery }: BubbleProps) {
   const theme = useTheme();
   const { mine, signatureValid, chainIntact, dto, deleted } = message;
   // A reply shows its own text; the message it answers is drawn as a quote above it.
@@ -203,6 +226,11 @@ export function MessageBubble({ message, groupedWithNext, senderLabel, senderNam
             {formatMessageTime(Number(dto.clientTimestamp))}
           </Text>
           <Icon source={signatureValid ? 'check-decagram' : 'alert-decagram'} size={13} color={foreground} />
+          {mine && delivery && !deleted && (
+            <View accessibilityLabel={delivery === 'read' ? 'Read' : delivery === 'delivered' ? 'Delivered' : 'Sent'}>
+              <Icon source={delivery === 'sent' ? 'check' : 'check-all'} size={15} color={delivery === 'read' && !payment && !swap ? READ_BLUE_ON_PRIMARY : delivery === 'read' ? READ_BLUE : foreground} />
+            </View>
+          )}
         </View>
         {!signatureValid && (
           <Text variant="labelSmall" style={{ color: foreground }}>
@@ -328,7 +356,13 @@ export function EmptyConversation({ icon, title, points }: { icon: string; title
   );
 }
 
+/** Read ticks on the user's own (primary-coloured) bubble need a lighter blue to stand out. */
+const READ_BLUE_ON_PRIMARY = '#9fe1ff';
+
 const styles = StyleSheet.create({
+  unreadSeparator: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 10, paddingHorizontal: 8 },
+  unreadLine: { flex: 1, height: StyleSheet.hairlineWidth * 2, opacity: 0.6 },
+  unreadLabel: { fontWeight: '700' },
   statusBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 6 },
   daySeparator: { alignItems: 'center', marginVertical: 12 },
   dayLabel: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 10, overflow: 'hidden' },
