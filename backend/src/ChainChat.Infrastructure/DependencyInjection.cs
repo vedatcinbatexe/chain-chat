@@ -82,6 +82,7 @@ public static class DependencyInjection
         services.AddScoped<MessageService>();
         services.AddScoped<GroupService>();
         services.AddScoped<ReactionService>();
+        services.AddScoped<ReceiptService>();
 
         services.AddOptions<PaymentOptions>()
             .Bind(configuration.GetSection(PaymentOptions.SectionName))

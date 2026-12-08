@@ -35,13 +35,15 @@ interface Options {
   /** A message to scroll to when the chat opens (from the search across all chats). */
   focusId: number | null;
   onVerify: (message: VerifiedMessage) => void;
+  /** The read bookmark from when the chat was opened: a "New messages" divider goes after it. */
+  unreadAfter?: number | null;
 }
 
 /**
  * What a chat screen needs beyond sending: replying to a message, deleting one's own, searching and filtering the
  * conversation, and jumping to a message. Shared by 1:1 chats and groups.
  */
-export function useChatTools({ listRef, messages, pending, nameOf, focusId, onVerify }: Options) {
+export function useChatTools({ listRef, messages, pending, nameOf, focusId, onVerify, unreadAfter = null }: Options) {
   const queryClient = useQueryClient();
   const rowsRef = useRef<Row[]>([]);
   const focusPending = useRef(focusId !== null);
@@ -53,7 +55,7 @@ export function useChatTools({ listRef, messages, pending, nameOf, focusId, onVe
 
   const filtering = searching && isFiltering(filter);
   const shown = filtering ? messages.filter((message) => passesFilter(message.text, filter)) : messages;
-  const rows = buildRows(shown, filtering ? [] : pending);
+  const rows = buildRows(shown, filtering ? [] : pending, filtering ? null : unreadAfter);
 
   const scrollTo = (messageId: number) => {
     const index = rowsRef.current.findIndex((row) => row.kind === 'message' && row.message.dto.id === messageId);

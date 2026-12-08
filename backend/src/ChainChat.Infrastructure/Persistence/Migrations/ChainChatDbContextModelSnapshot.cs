@@ -670,9 +670,17 @@ namespace ChainChat.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(42)")
                         .HasColumnName("address");
 
+                    b.Property<long>("DeliveredUpTo")
+                        .HasColumnType("bigint")
+                        .HasColumnName("delivered_up_to");
+
                     b.Property<DateTimeOffset>("JoinedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("joined_at");
+
+                    b.Property<long>("ReadUpTo")
+                        .HasColumnType("bigint")
+                        .HasColumnName("read_up_to");
 
                     b.Property<DateTimeOffset?>("RemovedAt")
                         .HasColumnType("timestamp with time zone")

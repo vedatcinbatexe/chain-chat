@@ -6,7 +6,7 @@ import { Icon, IconButton, ProgressBar, Text, useTheme } from 'react-native-pape
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Address, Hex } from 'viem';
 
-import { useMessages } from '@/api/conversations';
+import { useMessages, useReceipts } from '@/api/conversations';
 import { useSystemInfo } from '@/api/system';
 import { describeSendFailure } from '@/api/errors';
 import { submitAssetTransfer, type Asset } from '@/chain/assets';
@@ -20,6 +20,7 @@ import { formatSwapPayload } from '@/chat/swap';
 import { pickImageMessage } from '@/chat/sendImage';
 import { prepareVoiceMessage } from '@/chat/sendVoice';
 import { SendPaymentSheet } from '@/chat/SendPaymentSheet';
+import { deliveryState, othersProgress, useMarkRead } from '@/chat/receipts';
 import { ConnectionBar, DaySeparator, EmptyConversation, LoadingHistory, MessageBubble, PendingBubble, type PendingMessage, type Row } from '@/chat/ui/ChatParts';
 import { ChatSearchBar } from '@/chat/ui/ChatSearchBar';
 import { Composer } from '@/chat/ui/Composer';
@@ -90,10 +91,15 @@ export default function ChatScreen() {
 
   const nameOf = (other: string) =>
     other.toLowerCase() === me.toLowerCase() ? 'You' : peer && other.toLowerCase() === peer.address.toLowerCase() ? `@${peer.username}` : `${other.slice(0, 6)}…${other.slice(-4)}`;
+  // Read receipts (SDD §6.13): ticks on the user's own messages, and this chat marked as read while it is open.
+  const receipts = useReceipts(conversationId);
+  const others = othersProgress(receipts.data, me);
+  const newestId = messages.data?.length ? messages.data[messages.data.length - 1].id : null;
+  const unreadAfter = useMarkRead(conversationId, newestId);
   const listRef = useRef<FlatList<Row>>(null);
-  const tools = useChatTools({ listRef, messages: verified.data ?? [], pending, nameOf, focusId: focus ? Number(focus) : null, onVerify: setSelected });
+  const tools = useChatTools({ listRef, messages: verified.data ?? [], pending, nameOf, focusId: focus ? Number(focus) : null, onVerify: setSelected, unreadAfter });
   // Rows are drawn again when a reaction arrives or another message is marked.
-  const listState = useMemo(() => ({ messages: messages.data, highlighted: tools.highlightedId }), [messages.data, tools.highlightedId]);
+  const listState = useMemo(() => ({ messages: messages.data, highlighted: tools.highlightedId, receipts: receipts.data }), [messages.data, tools.highlightedId, receipts.data]);
 
   if (isLoading) return <LoadingScreen label="Reading their key from the blockchain…" />;
   if (isError) return <ErrorScreen message="Could not read this user from the Registry contract." onRetry={() => refetch()} />;
@@ -174,7 +180,7 @@ export default function ChatScreen() {
           keyboardDismissMode="on-drag"
           renderItem={({ item }) =>
             item.kind === 'day' ? (
-              <DaySeparator label={item.label} />
+              <DaySeparator label={item.label} unread={item.unread} />
             ) : item.kind === 'pending' ? (
               <PendingBubble pending={item.pending} onRetry={() => send(item.pending.text, item.pending.key, item.pending.paymentTxHash)} />
             ) : (
@@ -194,6 +200,7 @@ export default function ChatScreen() {
                 quote={tools.quoteOf(item.message)}
                 onPressQuote={tools.jumpTo}
                 highlighted={tools.highlightedId === item.message.dto.id}
+                delivery={item.message.mine ? deliveryState(item.message.dto.id, others) : null}
                 onLongPress={() => {
                   Keyboard.dismiss();
                   setReactingTo(item.message);

@@ -483,6 +483,14 @@ The answer names its source (`Market`, `Cross`, `Reference`) and the pair, so th
 
 **Deposits and withdrawals.** Nothing new is needed: the exchange portal (§4.5) can fund its wallets with USD or TRY and deposit them to a username, and the app's Withdraw sends them back — the same ERC-20 transfers as for any other asset. `scripts/demo/seed-market.mjs` funds the demo users and opens every fiat pair with a few trades and resting orders, so prices exist from the start.
 
+### 6.13 Read Receipts and Unread Counts
+
+**Model.** Every member of a conversation has two bookmarks, both message ids: *delivered up to* (the newest message that reached their app) and *read up to* (the newest one they saw with the chat open). Message ids grow across the whole conversation, so one number covers every earlier message — no row per message per reader. Bookmarks only move forward, never past the newest message, and reading implies delivery. Sending a message also marks everything before it as read. A member who joins a group starts with both bookmarks at the newest message (older messages were never encrypted for them).
+
+**Server.** The `MarkDelivered(conversationId, upTo)` and `MarkRead(conversationId, upTo)` hub methods move the caller's bookmarks; the change goes to every member as `ReceiptChanged(conversationId, address, deliveredUpTo, readUpTo)`, the caller's other devices included. `GET /api/v1/conversations` adds `unreadCount` (messages from others after the caller's read bookmark, deleted ones excluded), the caller's `readUpTo`, and `othersDeliveredUpTo` / `othersReadUpTo` — the lowest bookmarks among the other members. `GET /api/v1/conversations/{id}/receipts` lists every member's bookmarks. The server learns nothing new: it already knows which messages exist and when they were fetched, and never sees their contents.
+
+**App.** The app reports *delivered* when a message arrives live and when the chat list shows unread messages, and *read* while a chat is on screen with the app in the foreground. Its own messages show ✓ (stored), ✓✓ (delivered to every other member) and blue ✓✓ (read by every other member — in a group, by all of them). The chat list shows the unread count per chat with the name in bold, the Chats tab shows the total, and an opened chat draws a "New messages" divider before the first unread message.
+
 ## 7. Data Design
 
 ### 7.1 Storage Responsibilities

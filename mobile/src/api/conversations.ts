@@ -50,15 +50,48 @@ export interface ConversationSummary {
   /** Set for groups. */
   group: { name: string; memberCount: number } | null;
   lastMessage: MessageDto | null;
+  /** Messages from others the user has not seen yet (SDD §6.13). */
+  unreadCount: number;
+  /** The user's read bookmark (a message id): "New messages" starts after it. */
+  readUpTo: number;
+  /** Every other member received / read the messages up to these ids — the ticks on the user's own messages. */
+  othersDeliveredUpTo: number;
+  othersReadUpTo: number;
+}
+
+/** One member's receipt bookmarks (message ids), from GET /conversations/{id}/receipts or a ReceiptChanged event. */
+export interface ReceiptEntry {
+  address: Address;
+  username: string | null;
+  deliveredUpTo: number;
+  readUpTo: number;
 }
 
 export const conversationsQueryKey = ['conversations'] as const;
 export const messagesQueryKey = (conversationId: string) => ['messages', conversationId.toLowerCase()] as const;
+export const receiptsQueryKey = (conversationId: string) => ['receipts', conversationId.toLowerCase()] as const;
 
-export function useConversations() {
+export function useConversations(enabled = true) {
   return useQuery({
     queryKey: conversationsQueryKey,
+    enabled,
     queryFn: () => authedRequest<ConversationSummary[]>('/api/v1/conversations'),
+  });
+}
+
+/** Every member's delivered and read bookmarks; [] for a conversation that does not exist yet. Kept live by ReceiptChanged. */
+export function useReceipts(conversationId: string | null) {
+  return useQuery({
+    queryKey: receiptsQueryKey(conversationId ?? ''),
+    enabled: !!conversationId,
+    queryFn: async () => {
+      try {
+        return await authedRequest<ReceiptEntry[]>(`/api/v1/conversations/${conversationId}/receipts`);
+      } catch (error) {
+        if ((error as { status?: number }).status === 404) return [];
+        throw error;
+      }
+    },
   });
 }
 

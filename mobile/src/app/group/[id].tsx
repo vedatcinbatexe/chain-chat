@@ -6,7 +6,7 @@ import { Icon, IconButton, ProgressBar, Text, useTheme } from 'react-native-pape
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Hex } from 'viem';
 
-import { conversationsQueryKey, useMessages } from '@/api/conversations';
+import { conversationsQueryKey, useMessages, useReceipts } from '@/api/conversations';
 import { describeSendFailure } from '@/api/errors';
 import { leaveGroup, useGroup } from '@/api/groups';
 import { addMessageToCache, loadPresence, toggleReaction, useChatConnectionStore } from '@/chat/connection';
@@ -19,6 +19,7 @@ import { SwapOfferSheet } from '@/chat/SwapOfferSheet';
 import { formatSwapPayload } from '@/chat/swap';
 import { pickImageMessage } from '@/chat/sendImage';
 import { prepareVoiceMessage } from '@/chat/sendVoice';
+import { deliveryState, othersProgress, useMarkRead } from '@/chat/receipts';
 import { ConnectionBar, DaySeparator, EmptyConversation, LoadingHistory, MessageBubble, PendingBubble, type PendingMessage, type Row } from '@/chat/ui/ChatParts';
 import { ChatSearchBar } from '@/chat/ui/ChatSearchBar';
 import { Composer } from '@/chat/ui/Composer';
@@ -109,6 +110,11 @@ export default function GroupChatScreen() {
   };
   // Messages from before this member joined were never encrypted to their key: they are counted, not shown.
   const readable = (verified.data ?? []).filter((m) => m.deleted || m.text !== null || isGroupMessageFor(m.dto.ciphertext, me));
+  // Read receipts (SDD §6.13): ticks on the user's own messages, and this chat marked as read while it is open.
+  const receipts = useReceipts(groupId);
+  const others = othersProgress(receipts.data, me);
+  const newestId = messages.data?.length ? messages.data[messages.data.length - 1].id : null;
+  const unreadAfter = useMarkRead(groupId, newestId);
   const listRef = useRef<FlatList<Row>>(null);
   const tools = useChatTools({
     listRef,
@@ -117,9 +123,10 @@ export default function GroupChatScreen() {
     nameOf: (address) => (address.toLowerCase() === me.toLowerCase() ? 'You' : nameOf(address)),
     focusId: focus ? Number(focus) : null,
     onVerify: setSelected,
+    unreadAfter,
   });
   // Rows are drawn again when a reaction arrives or another message is marked.
-  const listState = useMemo(() => ({ messages: messages.data, highlighted: tools.highlightedId }), [messages.data, tools.highlightedId]);
+  const listState = useMemo(() => ({ messages: messages.data, highlighted: tools.highlightedId, receipts: receipts.data }), [messages.data, tools.highlightedId, receipts.data]);
 
   if (group.isPending) return <LoadingScreen label="Loading group…" />;
   if (group.isError) return <ErrorScreen message="This group does not exist, or you are not a member." onRetry={() => group.refetch()} />;
@@ -207,7 +214,7 @@ export default function GroupChatScreen() {
           keyboardDismissMode="on-drag"
           renderItem={({ item }) =>
             item.kind === 'day' ? (
-              <DaySeparator label={item.label} />
+              <DaySeparator label={item.label} unread={item.unread} />
             ) : item.kind === 'pending' ? (
               <PendingBubble pending={item.pending} onRetry={() => send(item.pending.text, item.pending.key)} />
             ) : (
@@ -227,6 +234,7 @@ export default function GroupChatScreen() {
                 quote={tools.quoteOf(item.message)}
                 onPressQuote={tools.jumpTo}
                 highlighted={tools.highlightedId === item.message.dto.id}
+                delivery={item.message.mine ? deliveryState(item.message.dto.id, others) : null}
                 onLongPress={() => {
                   Keyboard.dismiss();
                   setReactingTo(item.message);

@@ -59,6 +59,15 @@ public class Participant
     public required string Address { get; set; }
     public DateTimeOffset JoinedAt { get; set; }
     public DateTimeOffset? RemovedAt { get; set; }
+
+    /// <summary>
+    /// Read receipts (SDD §6.13): the id of the newest message of the conversation that reached this member's app.
+    /// One bookmark instead of a row per message — everything up to it counts as delivered. Only moves forward.
+    /// </summary>
+    public long DeliveredUpTo { get; set; }
+
+    /// <summary>The id of the newest message this member has seen with the chat open. Never ahead of <see cref="DeliveredUpTo"/>: a read message was delivered.</summary>
+    public long ReadUpTo { get; set; }
 }
 
 /// <summary>An emoji reaction to a message. Metadata, visible to the server (unlike message content).</summary>

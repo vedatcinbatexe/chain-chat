@@ -20,6 +20,9 @@ public sealed record ConversationUpdatedDto(string ConversationId, string Reason
 /// <summary>The two assets of the order book that changed.</summary>
 public sealed record MarketChangedDto(string[] Assets);
 
+/// <summary>A member's receipt bookmarks moved (SDD §6.13): everything up to these message ids reached them, or was read.</summary>
+public sealed record ReceiptDto(string ConversationId, string Address, long DeliveredUpTo, long ReadUpTo);
+
 /// <summary>An in-app notification; see <see cref="ChainChat.Infrastructure.Notifications.UserNotification"/> for the kinds.</summary>
 public sealed record NotificationDto(string Kind, string Title, string Body, string? ConversationId, DateTimeOffset CreatedAt);
 
@@ -46,6 +49,9 @@ public interface IChatClient
     /// <summary>An order book changed (an order was created, filled in part or whole, or cancelled): apps refetch it.</summary>
     Task MarketChanged(MarketChangedDto change);
 
+    /// <summary>A member's delivered / read bookmarks moved.</summary>
+    Task ReceiptChanged(ReceiptDto receipt);
+
     /// <summary>Something to show the user as an in-app banner (funds or a badge received, an announcement, …).</summary>
     Task Notification(NotificationDto notification);
 }
@@ -59,6 +65,7 @@ public interface IChatClient
 public sealed class ChatHub(
     MessageService messages,
     ReactionService reactions,
+    ReceiptService receipts,
     PresenceTracker presence,
     ChainChat.Api.Common.HubMessageLimiter limiter,
     ChainChatDbContext db,
@@ -95,6 +102,8 @@ public sealed class ChatHub(
             {
                 await Clients.Users(audience).MessageReceived(dto);
                 logger.LogInformation("Relayed message {Id} in {Conversation} to {Count} member(s)", message.Id, message.ConversationId, audience.Count);
+                // Replying means the sender has seen everything before it.
+                await PublishAsync(await receipts.AdvanceAsync(Me, message.ConversationId, message.Id, read: true, Context.ConnectionAborted));
             }
 
             return dto;
@@ -145,6 +154,29 @@ public sealed class ChatHub(
             throw new HubException(ex.Code);
         }
     }
+
+    /// <summary>The caller's app received the messages of a conversation up to <paramref name="upTo"/> (a message id).</summary>
+    public Task MarkDelivered(string conversationId, long upTo) => AdvanceAsync(conversationId, upTo, read: false);
+
+    /// <summary>The caller saw the messages of a conversation up to <paramref name="upTo"/> with the chat open.</summary>
+    public Task MarkRead(string conversationId, long upTo) => AdvanceAsync(conversationId, upTo, read: true);
+
+    private async Task AdvanceAsync(string conversationId, long upTo, bool read)
+    {
+        try
+        {
+            await PublishAsync(await receipts.AdvanceAsync(Me, conversationId, upTo, read, Context.ConnectionAborted));
+        }
+        catch (MessageRejectedException ex)
+        {
+            throw new HubException(ex.Code);
+        }
+    }
+
+    private Task PublishAsync(ReceiptUpdate? update) =>
+        update is null
+            ? Task.CompletedTask
+            : Clients.Users(update.Audience).ReceiptChanged(new ReceiptDto(update.ConversationId, EthAddress.ToChecksum(update.Address), update.DeliveredUpTo, update.ReadUpTo));
 
     /// <summary>Which of the given addresses are online now (initial state; changes arrive as PresenceChanged).</summary>
     public string[] GetPresence(string[] addresses) =>
