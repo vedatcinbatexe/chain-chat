@@ -879,6 +879,9 @@ namespace ChainChat.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_swap_fills_tx_hash_log_index");
 
+                    b.HasIndex("SellAsset", "BuyAsset", "FilledAt")
+                        .HasDatabaseName("ix_swap_fills_sell_asset_buy_asset_filled_at");
+
                     b.ToTable("swap_fills", (string)null);
                 });
 

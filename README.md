@@ -30,6 +30,7 @@ chain-chat/
 ├── mobile/                 # Expo (React Native + TypeScript) app — runs on phones via Expo Go
 ├── web-dashboard/          # Admin panel (React + TypeScript + Tailwind CSS) + Dockerfile
 ├── web-exchange/           # Simulated exchange portal: test wallets, deposits and withdrawals + Dockerfile
+├── market-bots/            # Ten simulated traders that keep the local market moving (Node) + Dockerfile
 ├── shared/
 │   ├── deployments/        # Contract addresses + ABIs per network (generated)
 │   └── test-vectors/       # Shared hash / Merkle test vectors (C# ⇄ TypeScript ⇄ Solidity)
@@ -73,6 +74,7 @@ docker compose up -d --build
 | Contracts deployer | — | One-off job: deploys the contracts to Anvil, writes `shared/deployments/anvil.json` |
 | Admin dashboard | 5173 | React admin panel — see [web-dashboard/README.md](web-dashboard/README.md) |
 | Exchange portal | 5174 | Simulated exchange for deposits and withdrawals — see [web-exchange/README.md](web-exchange/README.md) |
+| Market bots | — | Ten simulated traders (makers, takers, an arbitrageur) trading every pair — see [market-bots/README.md](market-bots/README.md). `docker compose stop market-bots` pauses them |
 | PostgreSQL 17 | 5432 | user / password / db: `chainchat` — migrations are applied by the API on startup |
 | Anvil (local EVM chain) | 8545 | chain id `31337`, 2 s blocks, 20 funded test accounts |
 | Redis *(optional)* | 6379 | `docker compose --profile extras up -d` |
@@ -101,6 +103,10 @@ A web admin panel at <http://localhost:5173> for the people who run ChainChat: u
 ### Exchange portal (simulated)
 
 <http://localhost:5174> plays the outside world: create wallets with test balances of ETH, BTC, CHAT, USD and TRY, deposit them to a ChainChat user, and receive withdrawals sent from the app (Settings → Withdraw, which lists your exchange wallets). Every balance and transfer is on the local chain. Details in [web-exchange/README.md](web-exchange/README.md).
+
+### Live market (simulated)
+
+The `market-bots` service starts with the stack: four market makers quote every pair around a simulated price, five takers and an arbitrageur trade against the book — about one trade every 2–3 seconds, all real SwapDesk transactions. Charts, order books, 24 h figures and portfolio values move with it, and your own limit orders fill when the market reaches them. Watch the tape with `docker compose logs -f market-bots`; set `MARKET_PACE=2` for a calmer market. Details in [market-bots/README.md](market-bots/README.md).
 
 ### Demo tools
 

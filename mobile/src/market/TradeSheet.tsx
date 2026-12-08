@@ -1,31 +1,49 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
-import { Button, Icon, IconButton, Modal, Portal, Text, TextInput, useTheme } from 'react-native-paper';
+import { Keyboard, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Button, Icon, IconButton, Text, TextInput, useTheme } from 'react-native-paper';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatUnits, zeroAddress } from 'viem';
 
-import { fetchMarketQuote, useOrderBook } from '@/api/market';
+import { fetchMarketQuote, useMarketPairs, useOrderBook, type BookEntry } from '@/api/market';
 import { useSystemInfo } from '@/api/system';
 import { GAS_RESERVE_WEI, parseAmountInput } from '@/chain/assets';
 import { createSwapOrder, fillSwapOrders } from '@/chain/swapDesk';
 import { useBalances } from '@/chain/useBalances';
 import { notify } from '@/notifications/store';
 import { useWalletStore } from '@/wallet/walletStore';
-import { formatPrice, formatUnitsShort, shareOf } from './book';
+import { formatPrice, formatUnitsShort, shareOf, spread } from './book';
 import { NUMERIC, useMarketColors } from './colors';
 
-/** How long a limit order stays on the book. */
-const LIMIT_ORDER_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+/** How long a limit order stays on the book; the user picks one, 7 days by default. */
+const EXPIRIES = [
+  { label: '1H', text: 'in 1 hour', ms: HOUR_MS },
+  { label: '24H', text: 'in 24 hours', ms: 24 * HOUR_MS },
+  { label: '7D', text: 'in 7 days', ms: 7 * 24 * HOUR_MS },
+  { label: '30D', text: 'in 30 days', ms: 30 * 24 * HOUR_MS },
+] as const;
+type Expiry = (typeof EXPIRIES)[number];
 const ONE = 10n ** 18n;
 const SHARES = [25, 50, 75, 100];
+/** Levels per side in the mini order book. */
+const BOOK_LEVELS = 6;
 
 /** When a limit order placed now expires (ms since epoch). Called from the press handler, never during render. */
-function limitOrderExpiry(): number {
-  return Date.now() + LIMIT_ORDER_LIFETIME_MS;
+function limitOrderExpiry(lifetimeMs: number): number {
+  return Date.now() + lifetimeMs;
+}
+
+/** An 18-decimals amount as input text: at most 8 decimals, no trailing zeros. */
+function toInput(wei: bigint): string {
+  const [whole, fraction = ''] = formatUnits(wei, 18).split('.');
+  const trimmed = fraction.slice(0, 8).replace(/0+$/, '');
+  return trimmed ? `${whole}.${trimmed}` : whole;
 }
 
 type Side = 'buy' | 'sell';
 type OrderType = 'market' | 'limit';
+type Step = 'form' | 'review' | 'done';
 
 interface Props {
   visible: boolean;
@@ -39,7 +57,8 @@ interface Props {
 }
 
 /**
- * The order ticket. Two order types:
+ * The order terminal: a full-screen ticket with the form beside a live mini order book, and a review step before
+ * anything is signed. Two order types:
  * - Market: "buy (or sell) this much of the base now". The server's matching engine picks the best open orders —
  *   several if needed — and prices them exactly as the contract will; the phone settles all of it in one
  *   SwapDesk.fillOrders transaction, which refuses to charge more than the total shown.
@@ -51,17 +70,24 @@ interface Props {
 export function TradeSheet({ visible, initialSide, initialType = 'market', initialPrice = '', base, quote, onDismiss }: Props) {
   const theme = useTheme();
   const colors = useMarketColors();
+  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const system = useSystemInfo();
   const me = useWalletStore((state) => state.address);
   const balances = useBalances(me);
   const book = useOrderBook(visible ? base : null, quote);
+  const pairs = useMarketPairs();
   const [side, setSide] = useState<Side>(initialSide);
   const [type, setType] = useState<OrderType>(initialType);
   const [text, setText] = useState('');
   const [priceText, setPriceText] = useState(initialPrice);
+  const [totalText, setTotalText] = useState('');
+  const [editingTotal, setEditingTotal] = useState(false);
+  const [expiry, setExpiry] = useState<Expiry>(EXPIRIES[2]);
   const [debounced, setDebounced] = useState('');
   const [debouncedPrice, setDebouncedPrice] = useState(initialPrice);
+  const [step, setStep] = useState<Step>('form');
+  const [outcome, setOutcome] = useState<{ title: string; body: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -78,6 +104,7 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
   const sideColor = buying ? colors.up : colors.down;
   const payAsset = buying ? quote : base;
   const receiveAsset = buying ? base : quote;
+  const stat = pairs.data?.find((p) => p.base === base && p.quote === quote);
 
   const amount = parseAmountInput(debounced);
   const match = useQuery({
@@ -95,8 +122,10 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
   const spendable = spendableOf(payAsset);
   const payInfo = system.data?.assets?.find((a) => a.symbol === payAsset);
 
-  const bestAsk = book.data?.asks.length ? Math.min(...book.data.asks.map((a) => a.price)) : null;
-  const bestBid = book.data?.bids.length ? Math.max(...book.data.bids.map((b) => b.price)) : null;
+  const asks = [...(book.data?.asks ?? [])].sort((a, b) => a.price - b.price);
+  const bids = [...(book.data?.bids ?? [])].sort((a, b) => b.price - a.price);
+  const bestAsk = asks.length ? asks[0].price : null;
+  const bestBid = bids.length ? bids[0].price : null;
   const best = buying ? bestAsk : bestBid;
 
   // Market order.
@@ -133,6 +162,7 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
   const totalPay = fillPay + (rests ? (buying ? restTotal : restBase) : 0n);
   const crossPending = crosses && (!fill || crossMatch.isFetching);
   const limitReady = !!limitAmount && !!limitPrice && limitTotal > 0n && !crossPending && (fillLegs.length > 0 || rests) && totalPay <= spendable;
+  const ready = type === 'market' ? marketReady : limitReady;
 
   // The most base the user can trade: their base when selling; their quote at the limit price when buying.
   const maxBase = !buying ? spendableOf(base) : type === 'limit' && limitPrice ? (spendableOf(quote) * ONE) / limitPrice : null;
@@ -140,9 +170,12 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
   const reset = () => {
     setText('');
     setPriceText('');
+    setTotalText('');
     setDebounced('');
     setDebouncedPrice('');
     setError(null);
+    setOutcome(null);
+    setStep('form');
   };
   const close = () => {
     reset();
@@ -150,6 +183,20 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
     onDismiss();
   };
   const refresh = () => Promise.all(['market', 'balances', 'activity'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
+
+  // Typing a total works out the amount at the limit price.
+  const onTotal = (value: string) => {
+    setTotalText(value);
+    const total = parseAmountInput(value);
+    setText(total && limitPrice ? toInput((total * ONE) / limitPrice) : '');
+  };
+  const totalValue = editingTotal ? totalText : limitTotal > 0n ? toInput(limitTotal) : '';
+
+  // A tapped book level becomes the limit price.
+  const pickLevel = (entry: BookEntry) => {
+    setType('limit');
+    setPriceText(String(entry.price));
+  };
 
   const executeMarket = async () => {
     if (!result || !marketReady || !payInfo) return;
@@ -162,9 +209,12 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
         result.legs.map((l) => ({ orderId: BigInt(l.orderId), sellAmount: BigInt(l.sellAmount) })),
         marketPay,
       );
-      notify({ kind: 'funds', title: buying ? `Bought ${base}` : `Sold ${base}`, body: `You received ${formatUnitsShort(marketReceive)} ${receiveAsset} for ${formatUnitsShort(marketPay)} ${payAsset}.`, route: '/market' });
+      const title = buying ? `Bought ${base}` : `Sold ${base}`;
+      const body = `You received ${formatUnitsShort(marketReceive)} ${receiveAsset} for ${formatUnitsShort(marketPay)} ${payAsset} at an average of ${formatPrice(result.averagePrice)} ${quote}.`;
+      notify({ kind: 'funds', title, body, route: '/market' });
+      setOutcome({ title, body });
+      setStep('done');
       await refresh();
-      close();
     } catch (e) {
       console.warn('The market order failed', e);
       setError('The book changed before your order went through — nothing was charged. Review the new price and try again.');
@@ -196,15 +246,18 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
       if (rests) {
         const baseLeg = { asset: baseInfo, amount: restBase };
         const quoteLeg = { asset: quoteInfo, amount: restTotal };
-        await createSwapOrder(system.data!, buying ? quoteLeg : baseLeg, buying ? baseLeg : quoteLeg, limitOrderExpiry());
+        await createSwapOrder(system.data!, buying ? quoteLeg : baseLeg, buying ? baseLeg : quoteLeg, limitOrderExpiry(expiry.ms));
       }
       const parts = [
         filled ? `${buying ? 'Bought' : 'Sold'} ${formatUnitsShort(filledBase)} ${base} for ${formatUnitsShort(buying ? fillPay : fillReceive)} ${quote}.` : null,
-        rests ? `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(restBase)} ${base} @ ${priceText.trim()} ${quote} is on the book.` : null,
+        rests ? `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(restBase)} ${base} @ ${priceText.trim()} ${quote} is on the book, expiring ${expiry.text}.` : null,
       ];
-      notify({ kind: 'funds', title: filled ? (buying ? `Bought ${base}` : `Sold ${base}`) : 'Order placed', body: parts.filter(Boolean).join(' '), route: '/market' });
+      const title = filled ? (buying ? `Bought ${base}` : `Sold ${base}`) : 'Order placed';
+      const body = parts.filter(Boolean).join(' ');
+      notify({ kind: 'funds', title, body, route: '/market' });
+      setOutcome({ title, body });
+      setStep('done');
       await refresh();
-      close();
     } catch (e) {
       console.warn('The limit order failed', e);
       if (filled) {
@@ -244,250 +297,467 @@ export function TradeSheet({ visible, initialSide, initialType = 'market', initi
       <Text variant="bodySmall" style={{ color: colors.muted }}>
         {label}
       </Text>
-      <Text variant={strong ? 'titleSmall' : 'bodyMedium'} style={[NUMERIC, strong && styles.bold, valueColor ? { color: valueColor } : null]}>
+      <Text variant={strong ? 'titleSmall' : 'bodyMedium'} style={[NUMERIC, styles.valueText, strong && styles.bold, valueColor ? { color: valueColor } : null]} numberOfLines={1}>
         {value}
       </Text>
     </View>
   );
 
-  const buttonLabel = busy
-    ? 'Confirming on the blockchain…'
-    : type === 'market'
-      ? result && result.legs.length > 0
-        ? `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(result.baseAmount)} ${base}`
-        : `${buying ? 'Buy' : 'Sell'} ${base}`
-      : limitReady && crosses
-        ? `${buying ? 'Buy' : 'Sell'} ${formatUnitsShort(limitAmount!)} ${base} · limit ${formatPrice(priceNumber)}`
-        : limitReady
-          ? `Place ${buying ? 'buy' : 'sell'} order · ${formatUnitsShort(limitAmount!)} ${base}`
-          : `Place ${buying ? 'buy' : 'sell'} order`;
+  const verb = buying ? 'Buy' : 'Sell';
+  const orderSize = type === 'market' ? (result ? formatUnitsShort(result.baseAmount) : '') : limitAmount ? formatUnitsShort(limitAmount) : '';
 
-  return (
-    <Portal>
-      <Modal visible={visible} onDismiss={busy ? undefined : close} style={styles.top} contentContainerStyle={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: colors.line }]}>
-        <Pressable style={styles.content} onPress={Keyboard.dismiss} accessible={false}>
-          {/* Header */}
-          <View style={styles.header}>
-            <View>
-              <Text variant="labelSmall" style={[styles.caps, { color: colors.muted }]}>
-                Order ticket
-              </Text>
-              <Text variant="titleMedium" style={styles.bold}>
-                {base}
-                <Text style={{ color: colors.muted }}> / {quote}</Text>
-              </Text>
-            </View>
-            <IconButton icon="close" size={20} onPress={close} disabled={busy} accessibilityLabel="Close" style={styles.close} />
-          </View>
+  // ── Pieces ────────────────────────────────────────────────────────────────
 
-          {/* Side */}
-          <View style={[styles.sideTabs, { backgroundColor: theme.colors.surfaceVariant }]}>
-            {(['buy', 'sell'] as const).map((s) => {
-              const active = side === s;
-              return (
-                <Pressable key={s} onPress={() => setSide(s)} style={[styles.sideTab, active && { backgroundColor: s === 'buy' ? colors.up : colors.down }]} accessibilityRole="tab" accessibilityState={{ selected: active }}>
-                  <Text variant="labelLarge" style={[styles.bold, { color: active ? '#ffffff' : colors.muted }]}>
-                    {s === 'buy' ? 'Buy' : 'Sell'}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {/* Order type */}
-          <View style={[styles.typeTabs, { borderBottomColor: colors.line }]}>
-            {(['market', 'limit'] as const).map((t) => {
-              const active = type === t;
-              return (
-                <Pressable key={t} onPress={() => setType(t)} style={[styles.typeTab, active && { borderBottomColor: theme.colors.onSurface }]} accessibilityRole="tab" accessibilityState={{ selected: active }}>
-                  <Text variant="labelLarge" style={{ color: active ? theme.colors.onSurface : colors.muted, fontWeight: active ? '700' : '500' }}>
-                    {t === 'market' ? 'Market' : 'Limit'}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <View style={styles.available}>
-            <Text variant="bodySmall" style={{ color: colors.muted }}>
-              Available
+  const header = (
+    <View style={[styles.header, { borderBottomColor: colors.line }]}>
+      <IconButton icon="close" size={22} onPress={close} disabled={busy} accessibilityLabel="Close" style={styles.headerButton} />
+      <View style={styles.headerTitle}>
+        <Text variant="titleMedium" style={styles.bold}>
+          {base}
+          <Text style={{ color: colors.muted }}> / {quote}</Text>
+        </Text>
+        <View style={styles.headerTicker}>
+          <Text variant="labelMedium" style={[NUMERIC, styles.bold]}>
+            {stat?.lastPrice != null ? formatPrice(stat.lastPrice) : '—'}
+          </Text>
+          {stat?.change24h != null && (
+            <Text variant="labelMedium" style={[NUMERIC, styles.bold, { color: stat.change24h >= 0 ? colors.up : colors.down }]}>
+              {stat.change24h >= 0 ? '+' : ''}
+              {(stat.change24h * 100).toFixed(2)}%
             </Text>
-            <Text variant="bodySmall" style={[NUMERIC, styles.bold]}>
-              {formatUnitsShort(spendable)} {payAsset}
+          )}
+        </View>
+      </View>
+      <View style={styles.headerButton} />
+    </View>
+  );
+
+  const levelRow = (entry: BookEntry, max: number, ask: boolean) => {
+    const size = Number(formatUnits(BigInt(entry.baseRemaining), 18));
+    const tone = ask ? colors.down : colors.up;
+    return (
+      <Pressable key={entry.orderId} onPress={() => pickLevel(entry)} style={styles.level} accessibilityRole="button" accessibilityLabel={`${ask ? 'Ask' : 'Bid'} ${formatPrice(entry.price)}, use as limit price`}>
+        <View style={[styles.levelBar, { width: `${max > 0 ? Math.max(4, (size / max) * 100) : 0}%`, backgroundColor: ask ? colors.downSoft : colors.upSoft }]} />
+        <Text variant="labelSmall" style={[NUMERIC, styles.levelPrice, { color: tone }]} numberOfLines={1}>
+          {formatPrice(entry.price)}
+        </Text>
+        <Text variant="labelSmall" style={[NUMERIC, styles.levelSize]} numberOfLines={1}>
+          {size.toLocaleString('en-US', { maximumFractionDigits: size >= 100 ? 0 : 3 })}
+        </Text>
+      </Pressable>
+    );
+  };
+
+  const topAsks = asks.slice(0, BOOK_LEVELS);
+  const topBids = bids.slice(0, BOOK_LEVELS);
+  const maxSize = Math.max(0, ...[...topAsks, ...topBids].map((e) => Number(formatUnits(BigInt(e.baseRemaining), 18))));
+  const gap = spread(asks, bids);
+  const miniBook = (
+    <View style={[styles.book, { borderColor: colors.line, backgroundColor: colors.panel }]}>
+      <View style={styles.bookHead}>
+        <Text variant="labelSmall" style={{ color: colors.muted }}>
+          Price
+        </Text>
+        <Text variant="labelSmall" style={{ color: colors.muted }}>
+          {base}
+        </Text>
+      </View>
+      <View style={styles.bookSide}>
+        {Array.from({ length: BOOK_LEVELS - topAsks.length }, (_, i) => (
+          <View key={`ask-pad-${i}`} style={styles.level} />
+        ))}
+        {[...topAsks].reverse().map((a) => levelRow(a, maxSize, true))}
+      </View>
+      <View style={[styles.mid, { borderColor: colors.line }]}>
+        <Text variant="titleSmall" style={[NUMERIC, styles.bold, { color: stat?.change24h != null && stat.change24h < 0 ? colors.down : colors.up }]} numberOfLines={1}>
+          {stat?.lastPrice != null ? formatPrice(stat.lastPrice) : '—'}
+        </Text>
+        <Text variant="labelSmall" style={[NUMERIC, { color: colors.muted }]} numberOfLines={1}>
+          {gap !== null ? `Spread ${(gap * 100).toFixed(2)}%` : 'No spread'}
+        </Text>
+      </View>
+      <View style={styles.bookSide}>
+        {topBids.map((b) => levelRow(b, maxSize, false))}
+        {Array.from({ length: BOOK_LEVELS - topBids.length }, (_, i) => (
+          <View key={`bid-pad-${i}`} style={styles.level} />
+        ))}
+      </View>
+      <Text variant="labelSmall" style={[styles.bookHint, { color: colors.muted }]}>
+        Tap a level to set the price
+      </Text>
+    </View>
+  );
+
+  const segmented = (
+    <View style={[styles.sideTabs, { backgroundColor: theme.colors.surfaceVariant }]}>
+      {(['buy', 'sell'] as const).map((s) => {
+        const active = side === s;
+        return (
+          <Pressable key={s} onPress={() => setSide(s)} style={[styles.sideTab, active && { backgroundColor: s === 'buy' ? colors.up : colors.down }]} accessibilityRole="tab" accessibilityState={{ selected: active }}>
+            <Text variant="labelLarge" style={[styles.bold, { color: active ? '#ffffff' : colors.muted }]}>
+              {s === 'buy' ? `Buy ${base}` : `Sell ${base}`}
             </Text>
-          </View>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 
-          {type === 'limit' && (
-            <View>
-              <TextInput
-                mode="outlined"
-                dense
-                label={`Price (${quote} per ${base})`}
-                keyboardType="decimal-pad"
-                value={priceText}
-                onChangeText={setPriceText}
-                right={<TextInput.Affix text={quote} />}
-                style={NUMERIC}
-              />
-              <View style={styles.refs}>
-                {bestBid !== null && (
-                  <Pressable onPress={() => setPriceText(String(bestBid))} hitSlop={6}>
-                    <Text variant="labelSmall" style={[NUMERIC, { color: colors.up }]}>
-                      Bid {formatPrice(bestBid)}
-                    </Text>
-                  </Pressable>
-                )}
-                {bestAsk !== null && (
-                  <Pressable onPress={() => setPriceText(String(bestAsk))} hitSlop={6}>
-                    <Text variant="labelSmall" style={[NUMERIC, { color: colors.down }]}>
-                      Ask {formatPrice(bestAsk)}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-            </View>
-          )}
-
-          <TextInput mode="outlined" dense label={`Amount (${base})`} keyboardType="decimal-pad" value={text} onChangeText={setText} right={<TextInput.Affix text={base} />} style={NUMERIC} />
-
-          {maxBase !== null && maxBase > 0n && (
-            <View style={styles.shares}>
-              {SHARES.map((share) => (
-                <Pressable key={share} onPress={() => setText(formatUnits(shareOf(maxBase, share), 18))} style={[styles.share, { borderColor: colors.line }]} accessibilityRole="button">
-                  <Text variant="labelMedium" style={[NUMERIC, { color: colors.muted }]}>
-                    {share === 100 ? 'Max' : `${share}%`}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
-
-          {/* Summary */}
-          <View style={[styles.summary, { borderColor: colors.line }]}>
-            {type === 'market' ? (
-              match.isFetching && !result ? (
-                <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
-                  Matching against the order book…
-                </Text>
-              ) : !result || result.legs.length === 0 ? (
-                <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
-                  {best !== null ? `Best ${buying ? 'ask' : 'bid'}: ${formatPrice(best)} ${quote}. ` : ''}Enter an amount — the best orders are matched for you.
-                </Text>
-              ) : (
-                <>
-                  {row('Average price', `${formatPrice(result.averagePrice)} ${quote}`)}
-                  {impact !== null && row('Price impact', `${(impact * 100).toFixed(2)}%`, false, impact > 0.02 ? colors.down : undefined)}
-                  {row('Orders matched', String(result.legs.length))}
-                  {row(buying ? 'You pay' : 'You sell', `${formatUnitsShort(marketPay)} ${payAsset}`, true)}
-                  {row('You receive', `${formatUnitsShort(marketReceive)} ${receiveAsset}`, true, sideColor)}
-                  <View style={styles.fills}>
-                    {result.legs.map((leg) => (
-                      <View key={leg.orderId} style={styles.fill}>
-                        <Text variant="labelSmall" style={[NUMERIC, styles.fillId, { color: colors.muted }]}>
-                          #{leg.orderId}
-                        </Text>
-                        <Text variant="labelSmall" style={[styles.flex, { color: colors.muted }]} numberOfLines={1}>
-                          {leg.makerUsername ? `@${leg.makerUsername}` : `${leg.maker.slice(0, 6)}…`}
-                        </Text>
-                        <Text variant="labelSmall" style={[NUMERIC, { color: buying ? colors.down : colors.up }]}>
-                          {formatPrice(leg.price)}
-                        </Text>
-                        <Text variant="labelSmall" style={[NUMERIC, styles.fillAmount]}>
-                          {formatUnitsShort(buying ? leg.sellAmount : leg.pay)} {base}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                </>
-              )
-            ) : !limitAmount || !limitPrice ? (
-              <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
-                Set a price and an amount. The order rests on the book until someone {buying ? 'sells' : 'buys'} at your price.
+  const form = (
+    <View style={styles.form}>
+      <View style={[styles.typeTabs, { borderBottomColor: colors.line }]}>
+        {(['market', 'limit'] as const).map((t) => {
+          const active = type === t;
+          return (
+            <Pressable key={t} onPress={() => setType(t)} style={[styles.typeTab, active && { borderBottomColor: sideColor }]} accessibilityRole="tab" accessibilityState={{ selected: active }}>
+              <Text variant="labelLarge" style={{ color: active ? theme.colors.onSurface : colors.muted, fontWeight: active ? '700' : '500' }}>
+                {t === 'market' ? 'Market' : 'Limit'}
               </Text>
-            ) : crosses ? (
-              crossPending ? (
-                <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
-                  Matching against the order book…
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={styles.available}>
+        <Text variant="labelSmall" style={{ color: colors.muted }}>
+          Available
+        </Text>
+        <Text variant="labelSmall" style={[NUMERIC, styles.bold]} numberOfLines={1}>
+          {formatUnitsShort(spendable)} {payAsset}
+        </Text>
+      </View>
+
+      {type === 'limit' ? (
+        <View>
+          <TextInput mode="outlined" dense label="Price" keyboardType="decimal-pad" value={priceText} onChangeText={setPriceText} right={<TextInput.Affix text={quote} />} style={NUMERIC} />
+          <View style={styles.refs}>
+            {bestBid !== null && (
+              <Pressable onPress={() => setPriceText(String(bestBid))} hitSlop={6}>
+                <Text variant="labelSmall" style={[NUMERIC, { color: colors.up }]}>
+                  Bid {formatPrice(bestBid)}
                 </Text>
-              ) : (
-                <>
-                  {row('Fills now', fillLegs.length > 0 ? `${formatUnitsShort(filledBase)} ${base} @ ${formatPrice(fill!.averagePrice)}` : '—', false, fillLegs.length > 0 ? sideColor : undefined)}
-                  {row('Rests on the book', rests ? `${formatUnitsShort(restBase)} ${base} @ ${formatPrice(priceNumber)}` : '—')}
-                  {row(buying ? 'You pay' : 'You sell', `${formatUnitsShort(totalPay)} ${payAsset}`, true)}
-                  {row('You receive now', `${formatUnitsShort(fillReceive)} ${receiveAsset}`, true, sideColor)}
-                  {rests && row('Then, when filled', `${formatUnitsShort(buying ? restBase : restTotal)} ${receiveAsset}`)}
-                </>
-              )
-            ) : (
-              <>
-                {row(buying ? 'You lock' : 'You sell', `${formatUnitsShort(limitPay)} ${payAsset}`, true)}
-                {row('You receive when filled', `${formatUnitsShort(limitReceive)} ${receiveAsset}`, true, sideColor)}
-                {row('Expires', 'in 7 days · cancel any time')}
-              </>
+              </Pressable>
+            )}
+            {bestAsk !== null && (
+              <Pressable onPress={() => setPriceText(String(bestAsk))} hitSlop={6}>
+                <Text variant="labelSmall" style={[NUMERIC, { color: colors.down }]}>
+                  Ask {formatPrice(bestAsk)}
+                </Text>
+              </Pressable>
             )}
           </View>
-
-          {(notice || error) && (
-            <View style={[styles.notice, { backgroundColor: (error || notice?.tone === 'error' ? colors.downSoft : theme.colors.surfaceVariant) }]}>
-              <Icon source={error || notice?.tone === 'error' ? 'alert-circle-outline' : 'information-outline'} size={16} color={error || notice?.tone === 'error' ? colors.down : colors.muted} />
-              <Text variant="bodySmall" style={[styles.flex, { color: error || notice?.tone === 'error' ? colors.down : theme.colors.onSurfaceVariant }]}>
-                {error ?? notice?.text}
-              </Text>
-            </View>
-          )}
-          {type === 'market' && result && !result.complete && (
-            <Button compact mode="text" icon="book-plus-outline" onPress={() => setType('limit')} style={styles.switch}>
-              Place a limit order instead
-            </Button>
-          )}
-
-          <Button
-            mode="contained"
-            onPress={type === 'market' ? executeMarket : placeLimit}
-            loading={busy}
-            disabled={busy || (type === 'market' ? !marketReady : !limitReady)}
-            buttonColor={sideColor}
-            textColor="#ffffff"
-            contentStyle={styles.submit}
-            style={styles.submitButton}>
-            {buttonLabel}
-          </Button>
-          <Text variant="labelSmall" style={[styles.footnote, { color: colors.muted }]}>
-            {type === 'market' ? 'Settles in one transaction and never costs more than the total shown.' : 'Your funds stay in the SwapDesk contract until the order fills or you cancel it.'}
+        </View>
+      ) : (
+        <View style={[styles.marketPrice, { borderColor: colors.line, backgroundColor: theme.colors.surfaceVariant }]}>
+          <Text variant="labelSmall" style={{ color: colors.muted }}>
+            Price
           </Text>
-        </Pressable>
-      </Modal>
-    </Portal>
+          <Text variant="bodyMedium" style={[NUMERIC, styles.bold]} numberOfLines={1}>
+            {result && result.legs.length > 0 ? `≈ ${formatPrice(result.averagePrice)}` : best !== null ? `Market · ${formatPrice(best)}` : 'Market'}
+          </Text>
+        </View>
+      )}
+
+      <TextInput mode="outlined" dense label="Amount" keyboardType="decimal-pad" value={text} onChangeText={setText} right={<TextInput.Affix text={base} />} style={NUMERIC} />
+
+      {maxBase !== null && maxBase > 0n && (
+        <View style={styles.shares}>
+          {SHARES.map((share) => (
+            <Pressable key={share} onPress={() => setText(toInput(shareOf(maxBase, share)))} style={[styles.share, { borderColor: colors.line }]} accessibilityRole="button">
+              <Text variant="labelSmall" style={[NUMERIC, { color: colors.muted }]}>
+                {share === 100 ? 'Max' : `${share}%`}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      {type === 'limit' && (
+        <>
+          <TextInput
+            mode="outlined"
+            dense
+            label="Total"
+            keyboardType="decimal-pad"
+            value={totalValue}
+            onFocus={() => {
+              setTotalText(totalValue);
+              setEditingTotal(true);
+            }}
+            onBlur={() => setEditingTotal(false)}
+            onChangeText={onTotal}
+            disabled={!limitPrice}
+            right={<TextInput.Affix text={quote} />}
+            style={NUMERIC}
+          />
+          <View>
+            <Text variant="labelSmall" style={[styles.fieldLabel, { color: colors.muted }]}>
+              Good for
+            </Text>
+            <View style={styles.shares}>
+              {EXPIRIES.map((e) => {
+                const active = e.label === expiry.label;
+                return (
+                  <Pressable key={e.label} onPress={() => setExpiry(e)} style={[styles.share, { borderColor: active ? sideColor : colors.line }, active && { backgroundColor: buying ? colors.upSoft : colors.downSoft }]} accessibilityRole="button" accessibilityState={{ selected: active }}>
+                    <Text variant="labelSmall" style={[styles.bold, { color: active ? sideColor : colors.muted }]}>
+                      {e.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        </>
+      )}
+    </View>
+  );
+
+  const summary = (
+    <View style={[styles.summary, { borderColor: colors.line }]}>
+      <Text variant="labelSmall" style={[styles.caps, styles.summaryTitle, { color: colors.muted }]}>
+        Order summary
+      </Text>
+      {type === 'market' ? (
+        match.isFetching && !result ? (
+          <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
+            Matching against the order book…
+          </Text>
+        ) : !result || result.legs.length === 0 ? (
+          <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
+            {best !== null ? `Best ${buying ? 'ask' : 'bid'}: ${formatPrice(best)} ${quote}. ` : ''}Enter an amount — the best orders are matched for you.
+          </Text>
+        ) : (
+          <>
+            {row('Average price', `${formatPrice(result.averagePrice)} ${quote}`)}
+            {impact !== null && row('Price impact', `${(impact * 100).toFixed(2)}%`, false, impact > 0.02 ? colors.down : undefined)}
+            {row('Orders matched', String(result.legs.length))}
+            {row(buying ? 'You pay' : 'You sell', `${formatUnitsShort(marketPay)} ${payAsset}`, true)}
+            {row('You receive', `${formatUnitsShort(marketReceive)} ${receiveAsset}`, true, sideColor)}
+          </>
+        )
+      ) : !limitAmount || !limitPrice ? (
+        <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
+          Set a price and an amount. The order rests on the book until someone {buying ? 'sells' : 'buys'} at your price.
+        </Text>
+      ) : crosses ? (
+        crossPending ? (
+          <Text variant="bodySmall" style={[styles.placeholder, { color: colors.muted }]}>
+            Matching against the order book…
+          </Text>
+        ) : (
+          <>
+            {row('Fills now', fillLegs.length > 0 ? `${formatUnitsShort(filledBase)} ${base} @ ${formatPrice(fill!.averagePrice)}` : '—', false, fillLegs.length > 0 ? sideColor : undefined)}
+            {row('Rests on the book', rests ? `${formatUnitsShort(restBase)} ${base} @ ${formatPrice(priceNumber)}` : '—')}
+            {row(buying ? 'You pay' : 'You sell', `${formatUnitsShort(totalPay)} ${payAsset}`, true)}
+            {row('You receive now', `${formatUnitsShort(fillReceive)} ${receiveAsset}`, true, sideColor)}
+            {rests && row('Then, when filled', `${formatUnitsShort(buying ? restBase : restTotal)} ${receiveAsset}`)}
+          </>
+        )
+      ) : (
+        <>
+          {row(buying ? 'You lock' : 'You sell', `${formatUnitsShort(limitPay)} ${payAsset}`, true)}
+          {row('You receive when filled', `${formatUnitsShort(limitReceive)} ${receiveAsset}`, true, sideColor)}
+          {row('Expires', `${expiry.text} · cancel any time`)}
+        </>
+      )}
+    </View>
+  );
+
+  const noticeBox = (notice || error) && (
+    <View style={[styles.notice, { backgroundColor: error || notice?.tone === 'error' ? colors.downSoft : theme.colors.surfaceVariant }]}>
+      <Icon source={error || notice?.tone === 'error' ? 'alert-circle-outline' : 'information-outline'} size={16} color={error || notice?.tone === 'error' ? colors.down : colors.muted} />
+      <Text variant="bodySmall" style={[styles.flex, { color: error || notice?.tone === 'error' ? colors.down : theme.colors.onSurfaceVariant }]}>
+        {error ?? notice?.text}
+      </Text>
+    </View>
+  );
+
+  // The review step: everything that will be signed, in one table.
+  const reviewRows: [string, string, string?][] =
+    type === 'market' && result
+      ? [
+          ['Order', `${verb} · Market`, sideColor],
+          ['Pair', `${base} / ${quote}`],
+          ['Amount', `${formatUnitsShort(result.baseAmount)} ${base}`],
+          ['Average price', `${formatPrice(result.averagePrice)} ${quote}`],
+          ...(impact !== null ? ([['Price impact', `${(impact * 100).toFixed(2)}%`, impact > 0.02 ? colors.down : undefined]] as [string, string, string?][]) : []),
+          ['Orders matched', String(result.legs.length)],
+          [buying ? 'You pay (at most)' : 'You sell', `${formatUnitsShort(marketPay)} ${payAsset}`],
+          ['You receive', `${formatUnitsShort(marketReceive)} ${receiveAsset}`, sideColor],
+          ['Settlement', 'One transaction · SwapDesk.fillOrders'],
+        ]
+      : [
+          ['Order', `${verb} · Limit${crosses ? ' (marketable)' : ''}`, sideColor],
+          ['Pair', `${base} / ${quote}`],
+          ['Amount', `${limitAmount ? formatUnitsShort(limitAmount) : '—'} ${base}`],
+          ['Limit price', `${formatPrice(priceNumber)} ${quote}`],
+          ...(crosses
+            ? ([
+                ['Fills now', fillLegs.length > 0 ? `${formatUnitsShort(filledBase)} ${base} @ ${formatPrice(fill!.averagePrice)}` : '—'],
+                ['Rests on the book', rests ? `${formatUnitsShort(restBase)} ${base}` : '—'],
+              ] as [string, string, string?][])
+            : []),
+          [buying ? (crosses ? 'You pay' : 'You lock') : 'You sell', `${formatUnitsShort(crosses ? totalPay : limitPay)} ${payAsset}`],
+          ['You receive', `${formatUnitsShort(crosses ? fillReceive + (rests ? (buying ? restBase : restTotal) : 0n) : limitReceive)} ${receiveAsset}`, sideColor],
+          ...(rests || !crosses ? ([['Expires', `${expiry.text} · cancel any time`]] as [string, string, string?][]) : []),
+          ['Settlement', [fillLegs.length > 0 ? 'fillOrders' : null, rests ? 'createOrder' : null].filter(Boolean).join(' + ')],
+        ];
+
+  const review = (
+    <ScrollView contentContainerStyle={styles.reviewContent}>
+      <View style={styles.reviewHero}>
+        <View style={[styles.reviewBadge, { backgroundColor: buying ? colors.upSoft : colors.downSoft }]}>
+          <Icon source={buying ? 'arrow-down-bold' : 'arrow-up-bold'} size={22} color={sideColor} />
+        </View>
+        <Text variant="labelMedium" style={[styles.caps, { color: colors.muted }]}>
+          Confirm order
+        </Text>
+        <Text variant="headlineSmall" style={[NUMERIC, styles.bold]}>
+          {verb} {orderSize} {base}
+        </Text>
+      </View>
+      <View style={[styles.summary, { borderColor: colors.line }]}>{reviewRows.map(([label, value, color]) => row(label, value, false, color))}</View>
+      {noticeBox}
+      <Text variant="labelSmall" style={[styles.footnote, { color: colors.muted }]}>
+        {type === 'market' ? 'The contract never charges more than the amount shown; if the book moves first, nothing is charged.' : 'Your funds stay in the SwapDesk contract until the order fills or you cancel it.'}
+      </Text>
+    </ScrollView>
+  );
+
+  const done = (
+    <View style={styles.doneContent}>
+      <View style={[styles.doneBadge, { backgroundColor: buying ? colors.upSoft : colors.downSoft }]}>
+        <Icon source="check-bold" size={34} color={sideColor} />
+      </View>
+      <Text variant="headlineSmall" style={styles.bold}>
+        {outcome?.title}
+      </Text>
+      <Text variant="bodyMedium" style={[styles.doneBody, { color: colors.muted }]}>
+        {outcome?.body}
+      </Text>
+    </View>
+  );
+
+  const footer =
+    step === 'form' ? (
+      <Button
+        mode="contained"
+        onPress={() => {
+          Keyboard.dismiss();
+          setError(null);
+          setStep('review');
+        }}
+        disabled={!ready}
+        buttonColor={sideColor}
+        textColor="#ffffff"
+        contentStyle={styles.submit}
+        style={styles.submitButton}>
+        {ready ? `Review ${verb.toLowerCase()} · ${orderSize} ${base}` : `${verb} ${base}`}
+      </Button>
+    ) : step === 'review' ? (
+      <View style={styles.footerRow}>
+        <Button mode="outlined" onPress={() => setStep('form')} disabled={busy} contentStyle={styles.submit} style={[styles.submitButton, styles.back]}>
+          Back
+        </Button>
+        <Button
+          mode="contained"
+          onPress={type === 'market' ? executeMarket : placeLimit}
+          loading={busy}
+          disabled={busy || !ready}
+          buttonColor={sideColor}
+          textColor="#ffffff"
+          contentStyle={styles.submit}
+          style={[styles.submitButton, styles.flex]}>
+          {busy ? 'Confirming on chain…' : `Confirm ${verb.toLowerCase()}`}
+        </Button>
+      </View>
+    ) : (
+      <Button mode="contained" onPress={close} contentStyle={styles.submit} style={styles.submitButton}>
+        Done
+      </Button>
+    );
+
+  return (
+    <Modal visible={visible} animationType="none" presentationStyle="fullScreen" onRequestClose={busy ? undefined : close}>
+      <View style={[styles.screen, { backgroundColor: theme.colors.background, paddingTop: insets.top }]}>
+        {header}
+        {step === 'form' ? (
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+            <Pressable onPress={Keyboard.dismiss} accessible={false} style={styles.gap}>
+              {segmented}
+              <View style={styles.columns}>
+                {form}
+                {miniBook}
+              </View>
+              {summary}
+              {noticeBox}
+              {type === 'market' && result && !result.complete && (
+                <Button compact mode="text" icon="book-plus-outline" onPress={() => setType('limit')} style={styles.switch}>
+                  Place a limit order instead
+                </Button>
+              )}
+            </Pressable>
+          </ScrollView>
+        ) : step === 'review' ? (
+          review
+        ) : (
+          done
+        )}
+        <View style={[styles.footer, { borderTopColor: colors.line, paddingBottom: Math.max(insets.bottom, 12) }]}>{footer}</View>
+      </View>
+    </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  top: { justifyContent: 'flex-start', paddingTop: 56 },
-  sheet: { marginHorizontal: 14, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
-  content: { padding: 16, gap: 10 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  close: { margin: -6 },
+  screen: { flex: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  headerButton: { width: 44, margin: 0 },
+  headerTitle: { flex: 1, alignItems: 'center' },
+  headerTicker: { flexDirection: 'row', gap: 8, marginTop: 1 },
+  content: { padding: 14 },
+  gap: { gap: 12 },
   caps: { textTransform: 'uppercase', letterSpacing: 0.8 },
   bold: { fontWeight: '700' },
   flex: { flex: 1, minWidth: 0 },
+  valueText: { flexShrink: 1, textAlign: 'right', marginLeft: 12 },
   sideTabs: { flexDirection: 'row', borderRadius: 8, padding: 3 },
-  sideTab: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 6 },
+  sideTab: { flex: 1, alignItems: 'center', paddingVertical: 9, borderRadius: 6 },
+  columns: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  form: { flex: 1.45, minWidth: 0, gap: 8 },
   typeTabs: { flexDirection: 'row', gap: 18, borderBottomWidth: StyleSheet.hairlineWidth },
-  typeTab: { paddingVertical: 8, borderBottomWidth: 2, borderBottomColor: 'transparent', marginBottom: -StyleSheet.hairlineWidth },
-  available: { flexDirection: 'row', justifyContent: 'space-between' },
-  refs: { flexDirection: 'row', gap: 14, justifyContent: 'flex-end', marginTop: 4 },
-  shares: { flexDirection: 'row', gap: 6 },
+  typeTab: { paddingVertical: 7, borderBottomWidth: 2, borderBottomColor: 'transparent', marginBottom: -StyleSheet.hairlineWidth },
+  available: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },
+  refs: { flexDirection: 'row', gap: 12, justifyContent: 'flex-end', marginTop: 4 },
+  marketPrice: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 4, paddingHorizontal: 12, paddingVertical: 6, gap: 1 },
+  fieldLabel: { marginBottom: 4 },
+  shares: { flexDirection: 'row', gap: 5 },
   share: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 6, borderWidth: StyleSheet.hairlineWidth },
+  book: { flex: 1, minWidth: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingVertical: 6 },
+  bookHead: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 8, paddingBottom: 4 },
+  bookSide: { gap: 1 },
+  level: { height: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8 },
+  levelBar: { position: 'absolute', right: 0, top: 1, bottom: 1 },
+  levelPrice: { fontWeight: '600' },
+  levelSize: { marginLeft: 4 },
+  mid: { borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 6, paddingHorizontal: 8, marginVertical: 4 },
+  bookHint: { textAlign: 'center', marginTop: 6, fontSize: 10 },
   summary: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 4 },
+  summaryTitle: { paddingTop: 8, paddingBottom: 2 },
   placeholder: { paddingVertical: 10 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
-  fills: { paddingVertical: 6, gap: 3 },
-  fill: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  fillId: { width: 34 },
-  fillAmount: { minWidth: 92, textAlign: 'right' },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   notice: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderRadius: 8, padding: 10 },
   switch: { alignSelf: 'flex-start' },
+  reviewContent: { padding: 16, gap: 14 },
+  reviewHero: { alignItems: 'center', gap: 6, paddingVertical: 10 },
+  reviewBadge: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  doneContent: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 28 },
+  doneBadge: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
+  doneBody: { textAlign: 'center' },
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingTop: 12 },
+  footerRow: { flexDirection: 'row', gap: 10 },
+  back: { minWidth: 100 },
   submitButton: { borderRadius: 8 },
-  submit: { height: 46 },
+  submit: { height: 48 },
   footnote: { textAlign: 'center' },
 });

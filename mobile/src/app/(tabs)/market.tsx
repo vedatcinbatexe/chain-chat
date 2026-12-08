@@ -1,491 +1,250 @@
 import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
-import { ActivityIndicator, Button, Icon, Text, useTheme } from 'react-native-paper';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Icon, Text, useTheme } from 'react-native-paper';
 
-import { useMarketPairs, useOrderBook, useTrades, type BookEntry } from '@/api/market';
+import { useMarketPairs, type MarketPair } from '@/api/market';
 import { useSystemInfo } from '@/api/system';
-import { formatUnitPrice, useValuation } from '@/chain/fiat';
-import { cancelSwapOrder } from '@/chain/swapDesk';
+import { formatFiat, formatUnitPrice, useValuation } from '@/chain/fiat';
 import { EmptyState } from '@/components/EmptyState';
-import { allPairs, asksTopDown, cumulative, formatCompact, formatPrice, formatUnitsShort, pairStats, spread } from '@/market/book';
+import { allPairs, formatCompact, formatPrice, QUOTE_PRIORITY } from '@/market/book';
 import { NUMERIC, useMarketColors } from '@/market/colors';
-import { PairIcons, PairPicker } from '@/market/PairPicker';
-import { PriceChart } from '@/market/PriceChart';
-import { TradeHistory } from '@/market/TradeHistory';
-import { TradeSheet } from '@/market/TradeSheet';
-import { useWalletStore } from '@/wallet/walletStore';
+import { PairIcons } from '@/market/PairPicker';
+import { Sparkline } from '@/market/Sparkline';
 
-/** Price levels shown on each side of the book; twice as many when only one side is shown. */
-const BOOK_DEPTH = 8;
-const TRADES_SHOWN = 20;
+type Sort = 'volume' | 'change' | 'price' | 'name';
 
-type Panel = 'book' | 'trades' | 'orders' | 'history';
-type BookView = 'both' | 'bids' | 'asks';
-type Ticket = { side: 'buy' | 'sell'; type: 'market' | 'limit'; price?: string };
-
-const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+interface Row {
+  key: string;
+  base: string;
+  quote: string;
+  stat: MarketPair | undefined;
+  /** 24 h volume in the user's currency, to compare pairs priced in different assets. */
+  fiatVolume: number;
+}
 
 /**
- * The market (SDD §6.11), laid out like an exchange terminal: a ticker with the pair's 24 h numbers, a price chart,
- * then the order book (asks over bids around the spread), the latest trades and the user's own open orders. The
- * Buy and Sell bar opens the order ticket: a market order is matched against the book by the server's matching
- * engine and settled in one transaction; a limit order rests on the book at the user's price. Tapping a price in the
- * book opens a limit order at it, and History lists the user's own fills.
+ * The markets list (SDD §6.11): every pair with its last price, its value in the user's currency, the 24 h change,
+ * volume and a 24 h sparkline — plus the day's top gainer, top loser and busiest pair. Tapping a pair opens its
+ * detail page with the candlestick chart, order book and the order ticket.
  */
-export default function MarketScreen() {
+export default function MarketsScreen() {
   const theme = useTheme();
   const colors = useMarketColors();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const system = useSystemInfo();
-  const me = useWalletStore((state) => state.address);
   const stats = useMarketPairs();
-  const [chosen, setChosen] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [ticket, setTicket] = useState<Ticket | null>(null);
-  const [panel, setPanel] = useState<Panel>('book');
-  const [bookView, setBookView] = useState<BookView>('both');
   const valuation = useValuation();
+  const [filter, setFilter] = useState('All');
+  const [sort, setSort] = useState<{ by: Sort; descending: boolean }>({ by: 'volume', descending: true });
   const [refreshing, setRefreshing] = useState(false);
 
-  // Every pair the deployed assets can form; the ones with activity first.
-  const statOf = (key: string) => stats.data?.find((s) => `${s.base}/${s.quote}` === key);
-  const activity = (key: string) => (statOf(key)?.openOrders ?? 0) + (statOf(key)?.trades ?? 0);
-  const pairs = allPairs((system.data?.assets ?? []).map((a) => a.symbol))
-    .map((p) => ({ ...p, key: `${p.base}/${p.quote}` }))
-    .sort((a, b) => activity(b.key) - activity(a.key));
-  const pair = pairs.find((p) => p.key === chosen) ?? pairs[0];
+  if (system.isPending || stats.isPending) return <ActivityIndicator style={styles.loader} />;
+  if (!system.data?.contracts.SwapDesk) {
+    return <EmptyState icon="chart-line" title="No market" description="The swap contract or the tokens are not deployed on this network." />;
+  }
 
-  const book = useOrderBook(pair?.base ?? null, pair?.quote ?? null);
-  const trades = useTrades(pair?.base ?? null, pair?.quote ?? null);
+  const fiat = (value: number, asset: string) => value * (valuation.prices[asset] ?? 0);
+  const rows: Row[] = allPairs((system.data.assets ?? []).map((a) => a.symbol)).map((p) => {
+    const key = `${p.base}/${p.quote}`;
+    const stat = stats.data?.find((s) => `${s.base}/${s.quote}` === key);
+    return { key, ...p, stat, fiatVolume: fiat(stat?.quoteVolume24h ?? 0, p.quote) };
+  });
+  const quotes = QUOTE_PRIORITY.filter((q) => rows.some((r) => r.quote === q));
+  const shown = (filter === 'All' ? rows : rows.filter((r) => r.quote === filter)).sort((a, b) => {
+    const value = (r: Row) =>
+      sort.by === 'volume' ? r.fiatVolume : sort.by === 'change' ? (r.stat?.change24h ?? -Infinity) : sort.by === 'price' ? fiat(r.stat?.lastPrice ?? 0, r.quote) : 0;
+    const order = sort.by === 'name' ? a.key.localeCompare(b.key) : value(a) - value(b);
+    return sort.descending ? -order : order;
+  });
 
+  const traded = rows.filter((r) => r.stat?.change24h !== null && r.stat?.change24h !== undefined);
+  const gainer = [...traded].sort((a, b) => b.stat!.change24h! - a.stat!.change24h!)[0];
+  const loser = [...traded].sort((a, b) => a.stat!.change24h! - b.stat!.change24h!)[0];
+  const busiest = [...rows].sort((a, b) => b.fiatVolume - a.fiatVolume)[0];
+  const totalVolume = rows.reduce((sum, r) => sum + r.fiatVolume, 0);
+  const totalTrades = rows.reduce((sum, r) => sum + (r.stat?.trades ?? 0), 0);
+
+  const open = (row: Row) => router.push({ pathname: '/market/[pair]', params: { pair: `${row.base}-${row.quote}` } });
+  const changeColor = (change: number | null | undefined) => (change === null || change === undefined ? colors.muted : change >= 0 ? colors.up : colors.down);
+  const changeText = (change: number | null | undefined) => (change === null || change === undefined ? '—' : `${change >= 0 ? '+' : ''}${(change * 100).toFixed(2)}%`);
   const onRefresh = async () => {
     setRefreshing(true);
     await queryClient.invalidateQueries({ queryKey: ['market'] });
     setRefreshing(false);
   };
+  const toggleSort = (by: Sort) => setSort((current) => ({ by, descending: current.by === by ? !current.descending : by !== 'name' }));
 
-  if (system.isPending || stats.isPending) return <ActivityIndicator style={styles.loader} />;
-  if (!pair || !system.data?.contracts.SwapDesk) {
-    return <EmptyState icon="chart-line" title="No market" description="The swap contract or the tokens are not deployed on this network." />;
-  }
+  const panel = [styles.panel, { backgroundColor: colors.panel, borderColor: colors.line }];
 
-  const isMine = (address: string) => !!me && address.toLowerCase() === me.toLowerCase();
-  const allAsks = book.data?.asks ?? [];
-  const allBids = book.data?.bids ?? [];
-  const depth = bookView === 'both' ? BOOK_DEPTH : BOOK_DEPTH * 2;
-  const bestAsks = bookView === 'bids' ? [] : [...allAsks].sort((a, b) => a.price - b.price).slice(0, depth);
-  const bestBids = bookView === 'asks' ? [] : [...allBids].sort((a, b) => b.price - a.price).slice(0, depth);
-  const askTotals = cumulative(bestAsks.map((a) => a.baseRemaining));
-  const bidTotals = cumulative(bestBids.map((b) => b.baseRemaining));
-  const maxTotal = Math.max(askTotals[askTotals.length - 1] ?? 0, bidTotals[bidTotals.length - 1] ?? 0);
-  const gap = spread(allAsks, allBids);
-  const topAsk = allAsks.length ? Math.min(...allAsks.map((a) => a.price)) : null;
-  const topBid = allBids.length ? Math.max(...allBids.map((b) => b.price)) : null;
-  const gapAbs = topAsk !== null && topBid !== null ? topAsk - topBid : null;
-  // Buy/sell pressure: base on all bids against base on all asks.
-  const sumOf = (entries: BookEntry[]) => entries.reduce((sum, e) => sum + Number(BigInt(e.baseRemaining)) / 1e18, 0);
-  const bidDepth = sumOf(allBids);
-  const askDepth = sumOf(allAsks);
-  const bidShare = bidDepth + askDepth > 0 ? bidDepth / (bidDepth + askDepth) : null;
-  const mine = [...allAsks, ...allBids].filter((o) => isMine(o.maker)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-
-  const ticker = pairStats(trades.data ?? [], trades.dataUpdatedAt);
-  const fiatOfQuote = valuation.prices[pair.quote];
-  const fiatPrice = ticker.last !== null && fiatOfQuote ? ticker.last * fiatOfQuote : null;
-  // The quote already is the chosen currency when the fiat price equals the pair price.
-  const showFiat = fiatPrice !== null && pair.quote !== valuation.currency;
-  // The book and trades refresh every few seconds and on every MarketChanged event; a failed refresh means stale data.
-  const live = book.isSuccess && !book.isError && !trades.isError;
-  const changeColor = ticker.change === null ? theme.colors.onSurface : ticker.change >= 0 ? colors.up : colors.down;
-
-  const cancelOwn = (entry: BookEntry) =>
-    Alert.alert(`Cancel order #${entry.orderId}?`, `${entry.side === 'ask' ? 'Sell' : 'Buy'} ${formatUnitsShort(entry.baseRemaining)} ${pair.base} @ ${formatPrice(entry.price)} ${pair.quote}. What is left is unlocked and returned to your wallet.`, [
-      { text: 'Keep', style: 'cancel' },
-      {
-        text: 'Cancel order',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await cancelSwapOrder(system.data!, BigInt(entry.orderId));
-            await Promise.all(['market', 'balances'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
-          } catch (e) {
-            console.warn('Cancelling the order failed', e);
-            Alert.alert('Not cancelled', 'The order could not be cancelled. Please try again.');
-          }
-        },
-      },
-    ]);
-
-  const bookRow = (entry: BookEntry, total: number) => {
-    const ask = entry.side === 'ask';
-    const own = isMine(entry.maker);
-    return (
-      <Pressable
-        key={entry.orderId}
-        onPress={own ? () => cancelOwn(entry) : () => setTicket({ side: ask ? 'buy' : 'sell', type: 'limit', price: String(entry.price) })}
-        style={styles.bookRow}
-        accessibilityHint={own ? 'Your order: tap to cancel it' : `Opens a limit order to ${ask ? 'buy' : 'sell'} at this price`}>
-        <View style={[styles.depth, { width: `${maxTotal > 0 ? (total / maxTotal) * 100 : 0}%`, backgroundColor: ask ? colors.downSoft : colors.upSoft }]} />
-        <View style={[styles.cell, styles.priceCol]}>
-          {own && <View style={[styles.ownDot, { backgroundColor: theme.colors.primary }]} />}
-          <Text variant="bodySmall" style={[NUMERIC, styles.semi, { color: ask ? colors.down : colors.up }]} numberOfLines={1}>
-            {formatPrice(entry.price)}
-          </Text>
-        </View>
-        <Text variant="bodySmall" style={[NUMERIC, styles.cell, styles.num]} numberOfLines={1}>
-          {formatUnitsShort(entry.baseRemaining)}
-        </Text>
-        <Text variant="bodySmall" style={[NUMERIC, styles.cell, styles.num, { color: colors.muted }]} numberOfLines={1}>
-          {formatCompact(total)}
-        </Text>
-      </Pressable>
-    );
-  };
-
-  const head = (labels: string[]) => (
-    <View style={styles.headRow}>
-      {labels.map((label, i) => (
-        <Text key={label} variant="labelSmall" style={[styles.cell, i > 0 && styles.num, i === 0 && styles.priceColHead, { color: colors.muted }]} numberOfLines={1}>
+  const highlight = (label: string, icon: string, row: Row | undefined, value: string, color: string) => (
+    <Pressable key={label} style={[styles.highlight, { backgroundColor: colors.panel, borderColor: colors.line }]} onPress={row ? () => open(row) : undefined} disabled={!row}>
+      <View style={styles.highlightHead}>
+        <Icon source={icon} size={13} color={color} />
+        <Text variant="labelSmall" style={{ color: colors.muted }} numberOfLines={1}>
           {label}
         </Text>
-      ))}
-    </View>
-  );
-
-  const stat = (label: string, value: string, color?: string) => (
-    <View style={styles.stat}>
-      <Text variant="labelSmall" style={{ color: colors.muted }}>
-        {label}
+      </View>
+      <Text variant="titleSmall" style={styles.bold} numberOfLines={1}>
+        {row ? row.key : '—'}
       </Text>
-      <Text variant="labelLarge" style={[NUMERIC, styles.semi, color ? { color } : null]} numberOfLines={1}>
+      <Text variant="labelMedium" style={[NUMERIC, styles.bold, { color }]} numberOfLines={1}>
         {value}
       </Text>
-    </View>
+    </Pressable>
   );
 
-  const panelStyle = [styles.panel, { backgroundColor: colors.panel, borderColor: colors.line }];
+  const head = (label: string, by: Sort, style: object) => (
+    <Pressable onPress={() => toggleSort(by)} style={[styles.headCell, style]} accessibilityRole="button" accessibilityLabel={`Sort by ${label}`}>
+      <Text variant="labelSmall" style={{ color: sort.by === by ? theme.colors.onSurface : colors.muted, fontWeight: sort.by === by ? '700' : '500' }}>
+        {label}
+      </Text>
+      {sort.by === by && <Icon source={sort.descending ? 'arrow-down' : 'arrow-up'} size={11} color={theme.colors.onSurface} />}
+    </Pressable>
+  );
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
-      <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
-        {/* Ticker */}
-        <View style={panelStyle}>
-          <View style={styles.tickerTop}>
-            <Pressable onPress={() => setPickerOpen(true)} style={styles.pairButton} accessibilityLabel="Choose a market">
-              <PairIcons base={pair.base} quote={pair.quote} />
-              <Text variant="titleMedium" style={styles.bold}>
-                {pair.base}
-                <Text style={{ color: colors.muted }}>/{pair.quote}</Text>
-              </Text>
-              <Icon source="chevron-down" size={18} color={colors.muted} />
-            </Pressable>
-            <View style={[styles.status, { borderColor: colors.line }]}>
-              <View style={[styles.statusDot, { backgroundColor: live ? colors.up : colors.muted }]} />
-              <Text variant="labelSmall" style={{ color: colors.muted }}>
-                {live ? 'Live' : 'Offline'}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.priceLine}>
-            <Text variant="headlineMedium" style={[NUMERIC, styles.bold, { color: changeColor }]}>
-              {ticker.last !== null ? formatPrice(ticker.last) : '—'}
+    <ScrollView style={{ backgroundColor: theme.colors.background }} contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
+      {/* Overview */}
+      <View style={panel}>
+        <View style={styles.overview}>
+          <View style={styles.flex}>
+            <Text variant="labelSmall" style={[styles.caps, { color: colors.muted }]}>
+              24h volume
             </Text>
-            <Text variant="bodyMedium" style={{ color: colors.muted }}>
-              {pair.quote}
+            <Text variant="headlineSmall" style={[NUMERIC, styles.bold]}>
+              {formatFiat(totalVolume, valuation.currency)}
             </Text>
-            {ticker.change !== null && (
-              <View style={[styles.changePill, { backgroundColor: ticker.change >= 0 ? colors.upSoft : colors.downSoft }]}>
-                <Text variant="labelMedium" style={[NUMERIC, styles.bold, { color: changeColor }]}>
-                  {ticker.change >= 0 ? '+' : ''}
-                  {(ticker.change * 100).toFixed(2)}%
-                </Text>
-              </View>
-            )}
           </View>
-          <Text variant="labelSmall" style={[NUMERIC, { color: colors.muted }]}>
-            {ticker.last === null ? `No trades in ${pair.key} yet` : showFiat ? `≈ ${formatUnitPrice(fiatPrice!, valuation.currency)} · last trade, 1 ${pair.base}` : `Last trade price · 1 ${pair.base}`}
-          </Text>
-
-          <View style={[styles.stats, { borderTopColor: colors.line }]}>
-            {stat('24h High', ticker.high !== null ? formatPrice(ticker.high) : '—')}
-            {stat('24h Low', ticker.low !== null ? formatPrice(ticker.low) : '—')}
-            {stat('24h Trades', ticker.count > 0 ? String(ticker.count) : '—')}
+          <View style={styles.overviewStat}>
+            <Text variant="labelSmall" style={{ color: colors.muted }}>
+              Markets
+            </Text>
+            <Text variant="titleMedium" style={[NUMERIC, styles.bold]}>
+              {rows.length}
+            </Text>
           </View>
-          <View style={styles.statsRow}>
-            {stat(`24h Vol (${pair.base})`, ticker.volume > 0 ? formatCompact(ticker.volume) : '—')}
-            {stat(`24h Vol (${pair.quote})`, ticker.quoteVolume > 0 ? formatCompact(ticker.quoteVolume) : '—')}
-            {stat('Spread', gap !== null ? `${(gap * 100).toFixed(2)}%` : '—')}
+          <View style={styles.overviewStat}>
+            <Text variant="labelSmall" style={{ color: colors.muted }}>
+              Trades 24h
+            </Text>
+            <Text variant="titleMedium" style={[NUMERIC, styles.bold]}>
+              {totalTrades.toLocaleString('en-US')}
+            </Text>
           </View>
         </View>
-
-        {/* Chart */}
-        <View style={panelStyle}>
-          <PriceChart trades={trades.data ?? []} asOf={trades.dataUpdatedAt} />
-        </View>
-
-        {/* Book, trades, own orders */}
-        <View style={panelStyle}>
-          <View style={[styles.tabs, { borderBottomColor: colors.line }]}>
-            {(
-              [
-                ['book', 'Order book'],
-                ['trades', 'Trades'],
-                ['orders', `Open${mine.length ? ` (${mine.length})` : ''}`],
-                ['history', 'History'],
-              ] as const
-            ).map(([key, label]) => (
-              <Pressable key={key} onPress={() => setPanel(key)} style={[styles.tab, panel === key && { borderBottomColor: theme.colors.onSurface }]} accessibilityRole="tab" accessibilityState={{ selected: panel === key }}>
-                <Text variant="labelLarge" style={{ color: panel === key ? theme.colors.onSurface : colors.muted, fontWeight: panel === key ? '700' : '500' }}>
-                  {label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          {panel === 'book' && (
-            <>
-              <View style={styles.toolbar}>
-                {bidShare !== null ? (
-                  <View style={styles.pressure}>
-                    <Text variant="labelSmall" style={[NUMERIC, styles.semi, { color: colors.up }]}>
-                      B {Math.round(bidShare * 100)}%
-                    </Text>
-                    <View style={[styles.pressureBar, { backgroundColor: colors.down }]}>
-                      <View style={[styles.pressureFill, { width: `${bidShare * 100}%`, backgroundColor: colors.up }]} />
-                    </View>
-                    <Text variant="labelSmall" style={[NUMERIC, styles.semi, { color: colors.down }]}>
-                      {100 - Math.round(bidShare * 100)}% S
-                    </Text>
-                  </View>
-                ) : (
-                  <View style={styles.flex} />
-                )}
-                <View style={[styles.views, { borderColor: colors.line }]}>
-                  {(
-                    [
-                      ['both', 'format-list-group'],
-                      ['bids', 'arrow-up-bold'],
-                      ['asks', 'arrow-down-bold'],
-                    ] as const
-                  ).map(([view, icon]) => (
-                    <Pressable
-                      key={view}
-                      onPress={() => setBookView(view)}
-                      style={[styles.view, bookView === view && { backgroundColor: theme.colors.surfaceVariant }]}
-                      accessibilityRole="button"
-                      accessibilityLabel={view === 'both' ? 'Show bids and asks' : view === 'bids' ? 'Show bids only' : 'Show asks only'}
-                      accessibilityState={{ selected: bookView === view }}>
-                      <Icon source={icon} size={14} color={view === 'bids' ? colors.up : view === 'asks' ? colors.down : bookView === view ? theme.colors.onSurface : colors.muted} />
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-              {head([`Price (${pair.quote})`, `Amount (${pair.base})`, `Total (${pair.base})`])}
-              {bookView !== 'bids' &&
-                (bestAsks.length === 0 ? (
-                  <Text variant="bodySmall" style={[styles.emptyRow, { color: colors.muted }]}>
-                    No asks — nobody is selling {pair.base}.
-                  </Text>
-                ) : (
-                  asksTopDown(bestAsks.map((a, i) => ({ ...a, total: askTotals[i] }))).map((a) => bookRow(a, a.total))
-                ))}
-
-              <View style={[styles.mid, { borderColor: colors.line }]}>
-                <Text variant="titleMedium" style={[NUMERIC, styles.bold, { color: changeColor }]}>
-                  {ticker.last !== null ? formatPrice(ticker.last) : '—'}
-                </Text>
-                {ticker.change !== null && <Icon source={ticker.change >= 0 ? 'arrow-up' : 'arrow-down'} size={16} color={changeColor} />}
-                <View style={styles.flex} />
-                <Text variant="labelSmall" style={[NUMERIC, { color: colors.muted }]}>
-                  {gapAbs !== null && gap !== null ? `Spread ${formatPrice(gapAbs)} (${(gap * 100).toFixed(2)}%)` : 'Spread —'}
-                </Text>
-              </View>
-
-              {bookView !== 'asks' &&
-                (bestBids.length === 0 ? (
-                  <Text variant="bodySmall" style={[styles.emptyRow, { color: colors.muted }]}>
-                    No bids — nobody is buying {pair.base}.
-                  </Text>
-                ) : (
-                  bestBids.map((b, i) => bookRow(b, bidTotals[i]))
-                ))}
-              <View style={styles.legend}>
-                <Icon source="gesture-tap" size={13} color={colors.muted} />
-                <Text variant="labelSmall" style={[styles.flex, { color: colors.muted }]}>
-                  Tap a price to trade at it
-                </Text>
-                {mine.length > 0 && (
-                  <>
-                    <View style={[styles.ownDot, { backgroundColor: theme.colors.primary }]} />
-                    <Text variant="labelSmall" style={{ color: colors.muted }}>
-                      Yours — tap to cancel
-                    </Text>
-                  </>
-                )}
-              </View>
-            </>
-          )}
-
-          {panel === 'trades' && (
-            <>
-              {head([`Price (${pair.quote})`, `Amount (${pair.base})`, 'Time'])}
-              {(trades.data ?? []).length === 0 ? (
-                <Text variant="bodySmall" style={[styles.emptyRow, { color: colors.muted }]}>
-                  No trades in {pair.key} yet.
-                </Text>
-              ) : (
-                trades.data!.slice(0, TRADES_SHOWN).map((t) => (
-                  <View key={`${t.txHash}-${t.orderId}-${t.baseAmount}`} style={styles.bookRow}>
-                    <View style={[styles.cell, styles.priceCol]}>
-                      {(isMine(t.taker) || isMine(t.maker)) && <View style={[styles.ownDot, { backgroundColor: theme.colors.primary }]} />}
-                      <Text variant="bodySmall" style={[NUMERIC, styles.semi, { color: t.side === 'buy' ? colors.up : colors.down }]}>
-                        {formatPrice(t.price)}
-                      </Text>
-                    </View>
-                    <Text variant="bodySmall" style={[NUMERIC, styles.cell, styles.num]} numberOfLines={1}>
-                      {formatUnitsShort(t.baseAmount)}
-                    </Text>
-                    <Text variant="bodySmall" style={[NUMERIC, styles.cell, styles.num, { color: colors.muted }]}>
-                      {clock(t.filledAt)}
-                    </Text>
-                  </View>
-                ))
-              )}
-            </>
-          )}
-
-          {panel === 'orders' &&
-            (mine.length === 0 ? (
-              <Text variant="bodySmall" style={[styles.emptyRow, { color: colors.muted }]}>
-                You have no open orders in {pair.key}. Limit orders you place appear here.
-              </Text>
-            ) : (
-              mine.map((o) => {
-                const ask = o.side === 'ask';
-                const original = BigInt(o.baseAmount);
-                const filled = original > 0n ? Number(((original - BigInt(o.baseRemaining)) * 10_000n) / original) / 100 : 0;
-                return (
-                  <View key={o.orderId} style={[styles.order, { borderBottomColor: colors.line }]}>
-                    <View style={styles.orderTop}>
-                      <Text variant="labelMedium" style={[styles.bold, { color: ask ? colors.down : colors.up }]}>
-                        {ask ? 'SELL' : 'BUY'}
-                      </Text>
-                      <Text variant="labelMedium" style={styles.bold}>
-                        {pair.key}
-                      </Text>
-                      <Text variant="labelSmall" style={[NUMERIC, { color: colors.muted }]}>
-                        #{o.orderId} · Limit · expires {shortDate(o.expiresAt)}
-                      </Text>
-                      <View style={styles.flex} />
-                      <Button compact mode="outlined" onPress={() => cancelOwn(o)} labelStyle={styles.limitLabel} style={styles.cancel}>
-                        Cancel
-                      </Button>
-                    </View>
-                    <View style={styles.orderGrid}>
-                      {stat('Price', `${formatPrice(o.price)}`)}
-                      {stat(`Amount (${pair.base})`, formatUnitsShort(o.baseAmount))}
-                      {stat('Filled', `${filled.toFixed(filled > 0 && filled < 1 ? 2 : 0)}%`)}
-                    </View>
-                    <View style={[styles.progress, { backgroundColor: theme.colors.surfaceVariant }]}>
-                      <View style={[styles.progressFill, { width: `${filled}%`, backgroundColor: ask ? colors.down : colors.up }]} />
-                    </View>
-                  </View>
-                );
-              })
-            ))}
-
-          {panel === 'history' && <TradeHistory base={pair.base} quote={pair.quote} />}
-        </View>
-      </ScrollView>
-
-      {/* Buy / Sell */}
-      <View style={[styles.actionBar, { backgroundColor: theme.colors.background, borderTopColor: colors.line }]}>
-        <Button mode="contained" buttonColor={colors.up} textColor="#ffffff" style={styles.action} contentStyle={styles.actionContent} labelStyle={styles.actionLabel} onPress={() => setTicket({ side: 'buy', type: 'market' })}>
-          Buy {pair.base}
-        </Button>
-        <Button mode="contained" buttonColor={colors.down} textColor="#ffffff" style={styles.action} contentStyle={styles.actionContent} labelStyle={styles.actionLabel} onPress={() => setTicket({ side: 'sell', type: 'market' })}>
-          Sell {pair.base}
-        </Button>
       </View>
 
-      <TradeSheet
-        key={`${pair.key}-${ticket?.side}-${ticket?.type}-${ticket?.price ?? ''}`}
-        visible={ticket !== null}
-        initialSide={ticket?.side ?? 'buy'}
-        initialType={ticket?.type ?? 'market'}
-        initialPrice={ticket?.price}
-        base={pair.base}
-        quote={pair.quote}
-        onDismiss={() => setTicket(null)}
-      />
-      <PairPicker
-        visible={pickerOpen}
-        pairs={pairs}
-        current={pair.key}
-        statOf={statOf}
-        onSelect={(key) => {
-          setChosen(key);
-          setPanel('book');
-          setPickerOpen(false);
-        }}
-        onDismiss={() => setPickerOpen(false)}
-      />
-    </View>
+      <View style={styles.highlights}>
+        {highlight('Top gainer', 'trending-up', gainer, changeText(gainer?.stat?.change24h), changeColor(gainer?.stat?.change24h))}
+        {highlight('Top loser', 'trending-down', loser, changeText(loser?.stat?.change24h), changeColor(loser?.stat?.change24h))}
+        {highlight('Most active', 'fire', busiest, busiest ? formatFiat(busiest.fiatVolume, valuation.currency) : '—', theme.colors.onSurface)}
+      </View>
+
+      {/* Markets */}
+      <View style={panel}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+          {['All', ...quotes].map((q) => {
+            const active = filter === q;
+            return (
+              <Pressable
+                key={q}
+                onPress={() => setFilter(q)}
+                style={[styles.filter, { borderColor: active ? theme.colors.onSurface : colors.line, backgroundColor: active ? theme.colors.surfaceVariant : 'transparent' }]}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}>
+                <Text variant="labelMedium" style={{ color: active ? theme.colors.onSurface : colors.muted, fontWeight: active ? '700' : '500' }}>
+                  {q === 'All' ? 'All markets' : q}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        <View style={[styles.headRow, { borderBottomColor: colors.line }]}>
+          {head('Pair / Vol', 'volume', styles.pairCol)}
+          <View style={styles.sparkCol} />
+          {head('Last price', 'price', styles.priceCol)}
+          {head('24h', 'change', styles.changeCol)}
+        </View>
+
+        {shown.map((row) => {
+          const s = row.stat;
+          const change = s?.change24h ?? null;
+          const color = changeColor(change);
+          const fiatPrice = s?.lastPrice ? fiat(s.lastPrice, row.quote) : 0;
+          return (
+            <Pressable key={row.key} onPress={() => open(row)} style={({ pressed }) => [styles.row, { borderBottomColor: colors.line }, pressed && { backgroundColor: theme.colors.surfaceVariant }]} accessibilityRole="button" accessibilityLabel={`${row.key}, open market`}>
+              <View style={[styles.pairCol, styles.pairCell]}>
+                <PairIcons base={row.base} quote={row.quote} size={22} />
+                <View style={styles.flex}>
+                  <Text variant="titleSmall" style={styles.bold} numberOfLines={1}>
+                    {row.base}
+                    <Text style={{ color: colors.muted, fontWeight: '500' }}>/{row.quote}</Text>
+                  </Text>
+                  <Text variant="labelSmall" style={[NUMERIC, { color: colors.muted }]} numberOfLines={1}>
+                    {s && s.volume24h > 0 ? `Vol ${formatCompact(s.quoteVolume24h)} ${row.quote}` : s?.openOrders ? `${s.openOrders} open orders` : 'No trades yet'}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.sparkCol}>
+                <Sparkline points={s?.sparkline ?? []} width={52} height={24} color={color} />
+              </View>
+              <View style={styles.priceCol}>
+                <Text variant="bodyMedium" style={[NUMERIC, styles.bold, styles.num]} numberOfLines={1}>
+                  {s?.lastPrice ? formatPrice(s.lastPrice) : '—'}
+                </Text>
+                <Text variant="labelSmall" style={[NUMERIC, styles.num, { color: colors.muted }]} numberOfLines={1}>
+                  {fiatPrice > 0 && row.quote !== valuation.currency ? `≈ ${formatUnitPrice(fiatPrice, valuation.currency)}` : ' '}
+                </Text>
+              </View>
+              <View style={styles.changeCol}>
+                <View style={[styles.pill, { backgroundColor: change === null ? theme.colors.surfaceVariant : color }]}>
+                  <Text variant="labelMedium" style={[NUMERIC, styles.bold, { color: change === null ? colors.muted : '#ffffff' }]} numberOfLines={1}>
+                    {changeText(change)}
+                  </Text>
+                </View>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <Text variant="labelSmall" style={[styles.footnote, { color: colors.muted }]}>
+        Prices are the last trade on the SwapDesk contract. Volume in {valuation.currency} at today&apos;s fiat prices. Tap a market to trade.
+      </Text>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
   loader: { marginTop: 48 },
-  content: { padding: 12, gap: 10, paddingBottom: 20 },
-  panel: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 4 },
+  content: { padding: 12, gap: 10, paddingBottom: 24 },
+  panel: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12 },
   flex: { flex: 1, minWidth: 0 },
   bold: { fontWeight: '700' },
-  semi: { fontWeight: '600' },
+  caps: { textTransform: 'uppercase', letterSpacing: 0.6 },
 
-  tickerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  pairButton: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
-  status: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
-  limitLabel: { marginVertical: 5, marginHorizontal: 10, fontSize: 12 },
-  priceLine: { flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 6 },
-  changePill: { borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, marginLeft: 4, alignSelf: 'center' },
-  stats: { flexDirection: 'row', marginTop: 10, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, gap: 8 },
-  statsRow: { flexDirection: 'row', marginTop: 8, gap: 8 },
-  stat: { flex: 1, minWidth: 0, gap: 2 },
+  overview: { flexDirection: 'row', alignItems: 'flex-end', gap: 16 },
+  overviewStat: { alignItems: 'flex-end' },
 
-  tabs: { flexDirection: 'row', gap: 16, borderBottomWidth: StyleSheet.hairlineWidth, marginBottom: 6 },
-  tab: { paddingVertical: 8, borderBottomWidth: 2, borderBottomColor: 'transparent', marginBottom: -StyleSheet.hairlineWidth },
-  headRow: { flexDirection: 'row', paddingVertical: 4 },
-  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
-  pressure: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  pressureBar: { flex: 1, height: 4, borderRadius: 2, overflow: 'hidden' },
-  pressureFill: { height: 4 },
-  views: { flexDirection: 'row', borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, overflow: 'hidden' },
-  view: { paddingHorizontal: 8, paddingVertical: 4 },
-  cell: { flex: 1, minWidth: 0 },
+  highlights: { flexDirection: 'row', gap: 8 },
+  highlight: { flex: 1, minWidth: 0, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, padding: 10, gap: 2 },
+  highlightHead: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+
+  filters: { gap: 6, paddingBottom: 10 },
+  filter: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 5 },
+  headRow: { flexDirection: 'row', alignItems: 'center', paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  headCell: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth },
+  pairCol: { flex: 1.35, minWidth: 0 },
+  pairCell: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sparkCol: { width: 60, alignItems: 'center' },
+  priceCol: { flex: 1, minWidth: 0, alignItems: 'flex-end', justifyContent: 'flex-end' },
+  changeCol: { width: 78, alignItems: 'flex-end', justifyContent: 'flex-end' },
   num: { textAlign: 'right' },
-  priceCol: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  priceColHead: {},
-  bookRow: { flexDirection: 'row', alignItems: 'center', height: 26, overflow: 'hidden' },
-  depth: { position: 'absolute', right: 0, top: 1, bottom: 1 },
-  ownDot: { width: 5, height: 5, borderRadius: 3 },
-  mid: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 8, marginVertical: 4, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth },
-  emptyRow: { paddingVertical: 10, textAlign: 'center' },
-  legend: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
-
-  order: { paddingVertical: 10, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  orderTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  orderGrid: { flexDirection: 'row', gap: 8 },
-  cancel: { borderRadius: 6 },
-  progress: { height: 3, borderRadius: 2, overflow: 'hidden' },
-  progressFill: { height: 3 },
-
-  actionBar: { flexDirection: 'row', gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth },
-  action: { flex: 1, borderRadius: 8 },
-  actionContent: { height: 46 },
-  actionLabel: { fontSize: 15, fontWeight: '700' },
+  pill: { borderRadius: 5, paddingVertical: 5, width: 72, alignItems: 'center' },
+  footnote: { textAlign: 'center', paddingHorizontal: 12 },
 });

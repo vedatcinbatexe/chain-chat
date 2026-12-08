@@ -108,7 +108,7 @@ export function PairPicker({ visible, pairs, current, statOf, onSelect, onDismis
                       <Text style={{ color: colors.muted, fontWeight: '500' }}>/{p.quote}</Text>
                     </Text>
                     <Text variant="labelSmall" style={{ color: colors.muted }}>
-                      {s?.trades ? `${s.trades} trade${s.trades === 1 ? '' : 's'}` : 'No trades yet'}
+                      {s?.trades ? `${s.trades.toLocaleString('en-US')} trade${s.trades === 1 ? '' : 's'} · 24h` : s?.lastPrice ? 'No trades in 24h' : 'No trades yet'}
                     </Text>
                   </View>
                 </View>

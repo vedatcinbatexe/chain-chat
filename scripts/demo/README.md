@@ -38,6 +38,9 @@ running it again adds more orders.
 node scripts/demo/seed-market.mjs
 ```
 
+For a market that keeps moving, the `market-bots` service (started with the local stack) runs ten simulated traders
+on every pair — see [market-bots/README.md](../../market-bots/README.md).
+
 ## 2. Chat bot
 
 Signs in as a demo user and answers every message it receives. For each incoming message it recomputes the hash,
