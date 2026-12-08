@@ -6,7 +6,7 @@ import type { ConversationSummary } from '@/api/conversations';
 import { UserAvatar } from '@/components/UserAvatar';
 import { decrypt, decryptGroupMessage, isGroupMessageFor } from '@/crypto';
 import { getEncryptionKeyPair, useWalletStore } from '@/wallet/walletStore';
-import { useIsOnline } from '../liveStore';
+import { describeTyping, useIsOnline, useTypingAddresses } from '../liveStore';
 import { messageBody } from '../content';
 import { deliveryState, READ_BLUE } from '../receipts';
 import { useMemberKeys } from '../useMemberKeys';
@@ -23,6 +23,10 @@ export function ConversationRow({ conversation }: { conversation: ConversationSu
   const last = conversation.lastMessage;
   const isGroup = conversation.type === 'Group';
   const peerOnline = useIsOnline(conversation.peer?.address);
+  const typing = useTypingAddresses(conversation.id);
+  // Typing names a group's members; a 1:1 chat has only one person who can be typing.
+  const { keys: typistKeys } = useMemberKeys(isGroup ? typing : []);
+  const typingText = typing.length === 0 ? null : isGroup ? describeTyping(typing.map((a) => (typistKeys[a]?.username ? `@${typistKeys[a].username}` : 'Someone'))) : 'typing…';
 
   // Whose key decrypts the preview: the peer's (1:1, both directions) or the sender's (group).
   const keyOwner = isGroup ? last?.sender : conversation.peer?.address;
@@ -77,16 +81,22 @@ export function ConversationRow({ conversation }: { conversation: ConversationSu
               </Text>
             </View>
           )}
-          {delivery && (
+          {delivery && !typingText && (
             <Icon
               source={delivery === 'sent' ? 'check' : 'check-all'}
               size={16}
               color={delivery === 'read' ? READ_BLUE : theme.colors.onSurfaceVariant}
             />
           )}
-          <Text variant="bodyMedium" style={[styles.preview, { color: unread > 0 ? theme.colors.onSurface : theme.colors.onSurfaceVariant }, unread > 0 && styles.unreadPreview]} numberOfLines={1}>
-            {preview}
-          </Text>
+          {typingText ? (
+            <Text variant="bodyMedium" style={[styles.preview, styles.typing, { color: theme.colors.secondary }]} numberOfLines={1}>
+              {typingText}
+            </Text>
+          ) : (
+            <Text variant="bodyMedium" style={[styles.preview, { color: unread > 0 ? theme.colors.onSurface : theme.colors.onSurfaceVariant }, unread > 0 && styles.unreadPreview]} numberOfLines={1}>
+              {preview}
+            </Text>
+          )}
           {unread > 0 && (
             <View style={[styles.badge, { backgroundColor: theme.colors.primary }]} accessibilityLabel={`${unread} unread`}>
               <Text variant="labelSmall" style={[styles.badgeText, { color: theme.colors.onPrimary }]}>
@@ -108,6 +118,7 @@ const styles = StyleSheet.create({
   preview: { flex: 1 },
   unreadTitle: { fontWeight: '800' },
   unreadPreview: { fontWeight: '600' },
+  typing: { fontStyle: 'italic' },
   badge: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
   badgeText: { fontWeight: '700', fontSize: 11 },
   members: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10 },
