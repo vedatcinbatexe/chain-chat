@@ -1,6 +1,6 @@
 import { parseEther } from 'viem';
 
-import { allPairs, asksTopDown, cumulative, formatPrice, orient, pairStats, priceTicks, shareOf, spread } from '../book';
+import { allPairs, asksTopDown, candleStats, cumulative, formatPrice, orient, priceTicks, shareOf, spread } from '../book';
 
 describe('order book helpers', () => {
   it('formats prices without long tails', () => {
@@ -33,17 +33,17 @@ describe('pairs, ticker and chart axis', () => {
 
   it('adds up the book and the 24 h ticker', () => {
     expect(cumulative([parseEther('1'), parseEther('0.5')])).toEqual([1, 1.5]);
-    const now = Date.parse('2026-12-07T12:00:00Z');
-    const stats = pairStats(
+    const quiet = { open: 40, high: 40, low: 40, close: 40, volume: 0, quoteVolume: 0, trades: 0 };
+    const stats = candleStats(
       [
-        { price: 40, filledAt: '2026-12-07T10:00:00Z', baseAmount: parseEther('1').toString() },
-        { price: 50, filledAt: '2026-12-07T09:00:00Z', baseAmount: parseEther('2').toString() },
-        { price: 99, filledAt: '2026-12-05T09:00:00Z', baseAmount: parseEther('5').toString() }, // older than 24 h
+        { open: 50, high: 52, low: 48, close: 49, volume: 2, quoteVolume: 100, trades: 3 },
+        { open: 49, high: 49, low: 39, close: 40, volume: 1, quoteVolume: 40, trades: 1 },
+        quiet, // a bucket without trades does not count
       ],
-      now,
+      40,
     );
-    expect(stats).toEqual({ last: 40, change: -0.2, high: 50, low: 40, volume: 3, quoteVolume: 0, count: 2 });
-    expect(pairStats([], now).last).toBeNull();
+    expect(stats).toEqual({ last: 40, change: -0.2, high: 52, low: 39, volume: 3, quoteVolume: 140, count: 4 });
+    expect(candleStats([quiet], null)).toEqual({ last: 40, change: null, high: null, low: null, volume: 0, quoteVolume: 0, count: 0 });
   });
 
   it('picks round price levels for the axis', () => {

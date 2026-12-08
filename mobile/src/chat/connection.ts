@@ -14,6 +14,8 @@ export const useChatConnectionStore = create<{ status: ChatConnectionStatus }>()
 const setStatus = (status: ChatConnectionStatus) => useChatConnectionStore.setState({ status });
 
 let connection: HubConnection | null = null;
+let marketRefresh: ReturnType<typeof setTimeout> | null = null;
+const MARKET_REFRESH_MS = 1500;
 
 /** Adds a message to the cached conversation (if loaded), ignoring duplicates (the sender also receives its echo). */
 export function addMessageToCache(queryClient: QueryClient, message: MessageDto) {
@@ -60,8 +62,15 @@ export async function startChatConnection(queryClient: QueryClient): Promise<voi
       if (!known) queryClient.invalidateQueries({ queryKey: receiptsQueryKey(change.conversationId) });
       queryClient.invalidateQueries({ queryKey: conversationsQueryKey });
     });
-    // An order book changed: anything showing market data reads it again.
-    connection.on('MarketChanged', () => queryClient.invalidateQueries({ queryKey: ['market'] }));
+    // An order book changed: anything showing market data reads it again — at most once every 1.5 s, since an
+    // active market sends several changes a second.
+    connection.on('MarketChanged', () => {
+      if (marketRefresh) return;
+      marketRefresh = setTimeout(() => {
+        marketRefresh = null;
+        queryClient.invalidateQueries({ queryKey: ['market'] });
+      }, MARKET_REFRESH_MS);
+    });
     connection.on('MessageDeleted', (message: MessageDto) => replaceMessageInCache(queryClient, message));
     connection.on('Notification', (notification: ServerNotification) => handleServerNotification(queryClient, notification));
     connection.on('PaymentUpdated', (update: { messageId: number; conversationId: string; payment: PaymentDto }) => {

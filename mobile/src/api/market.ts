@@ -8,9 +8,19 @@ export interface MarketPair {
   base: string;
   quote: string;
   openOrders: number;
+  /** Fills in the last 24 hours. */
   trades: number;
   lastPrice: number | null;
   lastTradeAt: string | null;
+  /** Last price against the first trade of the last 24 hours, as a share (0.012 = +1.2 %). */
+  change24h: number | null;
+  high24h: number | null;
+  low24h: number | null;
+  /** Base and quote traded in the last 24 hours, in whole units. */
+  volume24h: number;
+  quoteVolume24h: number;
+  /** Half-hourly closes of the last 24 hours, oldest first. */
+  sparkline: number[];
 }
 
 /** One open order. An "ask" sells the base (a taker buys it); a "bid" buys the base (a taker sells it). Amounts in wei. */
@@ -135,6 +145,34 @@ export function useMyTrades(base: string | null, quote: string | null, enabled =
     queryFn: () =>
       authedRequest<MyTrade[]>(base && quote ? `/api/v1/market/history?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&limit=200` : '/api/v1/market/history?limit=200'),
     refetchInterval: REFRESH_MS,
+  });
+}
+
+/** Matches GET /api/v1/market/candles: one OHLC bar, prices in quote per base, volumes in whole units. */
+export interface Candle {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  /** Base traded. */
+  volume: number;
+  quoteVolume: number;
+  /** 0 for a quiet bucket, which repeats the previous close. */
+  trades: number;
+}
+
+export type CandleInterval = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d';
+
+/** OHLC candles of a pair, oldest first, kept live by MarketChanged. */
+export function useCandles(base: string | null, quote: string | null, interval: CandleInterval, limit: number) {
+  return useQuery({
+    queryKey: ['market', 'candles', base, quote, interval, limit],
+    enabled: !!base && !!quote,
+    queryFn: () =>
+      authedRequest<Candle[]>(`/api/v1/market/candles?base=${encodeURIComponent(base!)}&quote=${encodeURIComponent(quote!)}&interval=${interval}&limit=${limit}`),
+    refetchInterval: REFRESH_MS,
+    placeholderData: (previous) => previous,
   });
 }
 

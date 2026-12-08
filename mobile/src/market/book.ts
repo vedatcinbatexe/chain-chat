@@ -49,16 +49,32 @@ export function cumulative(amounts: (string | bigint)[]): number[] {
 
 export interface PairStats {
   last: number | null;
-  /** Change of the last price against the first trade of the window, as a share (0.024 = +2.4 %); null without one. */
+  /** Change of the last price against the window's first trade, as a share (0.024 = +2.4 %); null without trades. */
   change: number | null;
   high: number | null;
   low: number | null;
-  /** Base traded in the window, in whole units. */
+  /** Base and quote traded in the window, in whole units. */
   volume: number;
-  /** Quote traded in the window, in whole units. */
   quoteVolume: number;
   /** Trades in the window. */
   count: number;
+}
+
+/** The ticker's 24 h figures from the server's candles (oldest first); `last` is the latest trade's price if known. */
+export function candleStats(candles: { open: number; high: number; low: number; close: number; volume: number; quoteVolume: number; trades: number }[], lastTrade: number | null): PairStats {
+  const traded = candles.filter((c) => c.trades > 0);
+  const last = lastTrade ?? (candles.length ? candles[candles.length - 1].close : null);
+  if (traded.length === 0) return { last, change: null, high: null, low: null, volume: 0, quoteVolume: 0, count: 0 };
+  const first = traded[0].open;
+  return {
+    last,
+    change: first > 0 && last !== null ? (last - first) / first : null,
+    high: Math.max(...traded.map((c) => c.high)),
+    low: Math.min(...traded.map((c) => c.low)),
+    volume: traded.reduce((sum, c) => sum + c.volume, 0),
+    quoteVolume: traded.reduce((sum, c) => sum + c.quoteVolume, 0),
+    count: traded.reduce((sum, c) => sum + c.trades, 0),
+  };
 }
 
 export interface TradeSummary {
@@ -88,25 +104,6 @@ export function tradeSummary(trades: { side: 'buy' | 'sell'; baseAmount: string;
     }
   }
   return { trades: trades.length, bought, sold, spent, received, avgBuy: bought > 0 ? spent / bought : null, avgSell: sold > 0 ? received / sold : null };
-}
-
-/** The ticker numbers of a pair over the last `windowMs` (24 h by default), from its trades. */
-export function pairStats(trades: { price: number; filledAt: string; baseAmount: string; quoteAmount?: string }[], now: number, windowMs = 24 * 60 * 60 * 1000): PairStats {
-  const sorted = [...trades].sort((a, b) => Date.parse(a.filledAt) - Date.parse(b.filledAt));
-  const last = sorted.length ? sorted[sorted.length - 1].price : null;
-  const recent = sorted.filter((t) => now - Date.parse(t.filledAt) <= windowMs);
-  if (recent.length === 0) return { last, change: null, high: null, low: null, volume: 0, quoteVolume: 0, count: 0 };
-  const prices = recent.map((t) => t.price);
-  const first = recent[0].price;
-  return {
-    last,
-    change: first > 0 && last !== null ? (last - first) / first : null,
-    high: Math.max(...prices),
-    low: Math.min(...prices),
-    volume: recent.reduce((sum, t) => sum + Number(formatUnits(BigInt(t.baseAmount), 18)), 0),
-    quoteVolume: recent.reduce((sum, t) => sum + (t.quoteAmount ? Number(formatUnits(BigInt(t.quoteAmount), 18)) : 0), 0),
-    count: recent.length,
-  };
 }
 
 /** About `count` evenly spaced, round price levels between `low` and `high` for a chart's axis. */

@@ -18,7 +18,30 @@ namespace ChainChat.Api.Endpoints;
 /// </summary>
 public static class MarketEndpoints
 {
-    public sealed record MarketPair(string Base, string Quote, int OpenOrders, int Trades, double? LastPrice, DateTimeOffset? LastTradeAt);
+    /// <summary>A pair in the markets list, with its last 24 hours (prices in quote per base, volumes in whole units).</summary>
+    /// <param name="Trades">Fills in the last 24 hours.</param>
+    /// <param name="Change24h">Last price against the first trade of the last 24 hours, as a share (0.012 = +1.2 %).</param>
+    /// <param name="Sparkline">The closing price of each half hour of the last 24 hours, oldest first (quiet ones repeat the last close).</param>
+    public sealed record MarketPair(
+        string Base, string Quote, int OpenOrders, int Trades, double? LastPrice, DateTimeOffset? LastTradeAt,
+        double? Change24h, double? High24h, double? Low24h, double Volume24h, double QuoteVolume24h, IReadOnlyList<double> Sparkline);
+
+    private static readonly TimeSpan SparkStep = TimeSpan.FromMinutes(30);
+
+    /// <summary>One OHLC bar: prices in quote per base, volumes in whole units.</summary>
+    public sealed record Candle(DateTimeOffset Time, double Open, double High, double Low, double Close, double Volume, double QuoteVolume, int Trades);
+
+    /// <summary>Candle widths the chart offers, and the longest span each may cover (so a request stays small).</summary>
+    private static readonly Dictionary<string, TimeSpan> CandleSteps = new()
+    {
+        ["1m"] = TimeSpan.FromMinutes(1),
+        ["5m"] = TimeSpan.FromMinutes(5),
+        ["15m"] = TimeSpan.FromMinutes(15),
+        ["30m"] = TimeSpan.FromMinutes(30),
+        ["1h"] = TimeSpan.FromHours(1),
+        ["4h"] = TimeSpan.FromHours(4),
+        ["1d"] = TimeSpan.FromDays(1),
+    };
 
     /// <param name="Side">"ask" sells the base (a taker buys it), "bid" buys the base (a taker sells it).</param>
     /// <param name="BaseRemaining">Base asset still in the order, in its smallest unit (decimal string).</param>
@@ -58,6 +81,7 @@ public static class MarketEndpoints
         var market = app.MapGroup("/api/v1/market").RequireAuthorization().WithTags("Market");
         market.MapGet("/pairs", ListPairs).WithSummary("Every pair that has had a swap order, with open orders and the last price");
         market.MapGet("/book", GetBook).WithSummary("Open orders of one pair: asks (selling the base) and bids (buying it)");
+        market.MapGet("/candles", Candles).WithSummary("OHLC candles of one pair (interval 1m, 5m, 15m, 30m, 1h, 4h or 1d), oldest first; gaps filled with the previous close");
         market.MapGet("/trades", ListTrades).WithSummary("Recent fills of one pair, newest first");
         market.MapGet("/history", MyHistory).WithSummary("The caller's own fills, as maker or taker, newest first; optionally of one pair");
         market.MapGet("/prices", Prices).WithSummary("What each asset is worth in USD and TRY, from the last trades of its pairs");
@@ -83,29 +107,100 @@ public static class MarketEndpoints
         return Results.Ok(values);
     }
 
+    /// <summary>
+    /// Every pair the catalog's assets form, with its open orders, last price, 24 h figures and a sparkline.
+    /// Aggregated in the database: the fills table is far too big to load.
+    /// </summary>
     private static async Task<List<MarketPair>> PairsAsync(ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        var orders = await db.SwapOrders.AsNoTracking().Select(o => new { o.SellAsset, o.BuyAsset, o.Status, o.ExpiresAt }).ToListAsync(ct);
-        var fills = await db.SwapFills.AsNoTracking().OrderByDescending(f => f.Id).Select(f => new { f.SellAsset, f.BuyAsset, f.SellAmount, f.BuyAmount, f.FilledAt }).ToListAsync(ct);
+        var since = now.AddDays(-1);
+        var symbols = catalog.Assets.Select(a => a.Symbol).ToList();
+        var pairs = symbols.SelectMany((a, i) => symbols.Skip(i + 1).Select(b => MarketPairs.Orient(a, b))).ToList();
 
-        var pairs = orders
-            .GroupBy(o => MarketPairs.Orient(o.SellAsset, o.BuyAsset))
-            .Select(g =>
+        var open = await db.SwapOrders.AsNoTracking()
+            .Where(o => o.Status == SwapOrderStatus.Open && o.ExpiresAt > now)
+            .GroupBy(o => new { o.SellAsset, o.BuyAsset })
+            .Select(g => new { g.Key.SellAsset, g.Key.BuyAsset, Count = g.Count() })
+            .ToListAsync(ct);
+        var activity = await MarketQueries.PairActivityAsync(db, pairs, since, ct);
+        var closes = (await MarketQueries.ClosesAsync(db, pairs, SparkStep, since, ct)).ToLookup(c => (c.Base, c.Quote));
+
+        // The half-hour buckets of the last 24 hours, aligned like the candles.
+        var epoch = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var lastBucket = epoch + TimeSpan.FromTicks((now - epoch).Ticks / SparkStep.Ticks * SparkStep.Ticks);
+        var buckets = Enumerable.Range(0, 48).Select(i => lastBucket - SparkStep * (47 - i)).ToList();
+
+        return activity
+            .Select(a =>
             {
-                var (baseAsset, quote) = g.Key;
-                var pairFills = fills.Where(f => MarketPairs.Orient(f.SellAsset, f.BuyAsset) == g.Key).ToList();
-                var last = pairFills.FirstOrDefault();
-                var (bd, qd) = (DecimalsOf(catalog, baseAsset), DecimalsOf(catalog, quote));
-                double? lastPrice = last is null ? null : last.SellAsset == baseAsset
-                    ? MarketPairs.PriceOf(last.BuyAmount, last.SellAmount, qd, bd)
-                    : MarketPairs.PriceOf(last.SellAmount, last.BuyAmount, qd, bd);
-                return new MarketPair(baseAsset, quote, g.Count(o => o.Status == SwapOrderStatus.Open && o.ExpiresAt > now), pairFills.Count, lastPrice, last?.FilledAt);
+                var (bd, qd) = (DecimalsOf(catalog, a.Base), DecimalsOf(catalog, a.Quote));
+                var scale = Math.Pow(10, bd - qd);
+                double? lastPrice = a.LastSellAsset is null ? null : a.LastSellAsset == a.Base
+                    ? MarketPairs.PriceOf(a.LastBuyAmount, a.LastSellAmount, qd, bd)
+                    : MarketPairs.PriceOf(a.LastSellAmount, a.LastBuyAmount, qd, bd);
+                var openOrders = open.Where(o => (o.SellAsset == a.Base && o.BuyAsset == a.Quote) || (o.SellAsset == a.Quote && o.BuyAsset == a.Base)).Sum(o => o.Count);
+                double? change = a.Open is > 0 && lastPrice is { } last ? last / (a.Open.Value * scale) - 1 : null;
+
+                // Sparkline: carry the last close through quiet buckets; before the first trade of the day, start
+                // from the day's first price (or the last price, for a pair that did not trade today).
+                var byTime = closes[(a.Base, a.Quote)].ToDictionary(c => c.Time, c => c.Close * scale);
+                double? carried = a.Open is { } o ? o * scale : lastPrice;
+                var spark = new List<double>();
+                foreach (var bucket in buckets)
+                {
+                    if (byTime.TryGetValue(bucket, out var close)) carried = close;
+                    if (carried is { } value) spark.Add(value);
+                }
+
+                return new MarketPair(
+                    a.Base, a.Quote, openOrders, a.Trades, lastPrice, a.LastAt, change,
+                    a.High * scale, a.Low * scale, a.BaseVolume / Math.Pow(10, bd), a.QuoteVolume / Math.Pow(10, qd), spark);
             })
-            .OrderByDescending(p => p.OpenOrders)
-            .ThenByDescending(p => p.LastTradeAt)
+            .Where(p => p.OpenOrders > 0 || p.LastTradeAt is not null)
+            .OrderByDescending(p => p.Trades)
+            .ThenByDescending(p => p.OpenOrders)
             .ToList();
-        return pairs;
+    }
+
+    /// <summary>
+    /// OHLC candles for the chart (SDD §6.11): <paramref name="limit"/> bars of <paramref name="interval"/> up to now.
+    /// A bucket without trades repeats the previous close with no volume, so the time axis has no holes once the pair
+    /// has traded.
+    /// </summary>
+    private static async Task<IResult> Candles(string @base, string quote, string? interval, int? limit, ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)
+    {
+        var (b, q) = (Canonical(catalog, @base), Canonical(catalog, quote));
+        if (b == q) return Results.BadRequest(new { error = "SameAsset" });
+        if (!CandleSteps.TryGetValue(interval ?? "15m", out var step)) return Results.BadRequest(new { error = "InvalidInterval" });
+        var count = Math.Clamp(limit ?? 100, 1, 500);
+
+        var now = time.GetUtcNow();
+        var epoch = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var current = epoch + TimeSpan.FromTicks((now - epoch).Ticks / step.Ticks * step.Ticks);
+        var from = current - step * (count - 1);
+        var raw = await MarketQueries.CandlesAsync(db, b, q, step, from, ct);
+
+        var (bd, qd) = (DecimalsOf(catalog, b), DecimalsOf(catalog, q));
+        var priceScale = Math.Pow(10, bd - qd);
+        var (baseScale, quoteScale) = (Math.Pow(10, bd), Math.Pow(10, qd));
+        var byTime = raw.ToDictionary(c => c.Time);
+
+        var candles = new List<Candle>();
+        double? previous = null;
+        for (var t = from; t <= current; t += step)
+        {
+            if (byTime.TryGetValue(t, out var c))
+            {
+                candles.Add(new Candle(t, c.Open * priceScale, c.High * priceScale, c.Low * priceScale, c.Close * priceScale, c.BaseVolume / baseScale, c.QuoteVolume / quoteScale, c.Trades));
+                previous = c.Close * priceScale;
+            }
+            else if (previous is { } close)
+            {
+                candles.Add(new Candle(t, close, close, close, close, 0, 0, 0));
+            }
+        }
+        return Results.Ok(candles);
     }
 
     private static async Task<IResult> GetBook(string @base, string quote, ChainChatDbContext db, AssetCatalog catalog, TimeProvider time, CancellationToken ct)

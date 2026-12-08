@@ -1,0 +1,18 @@
+{
+  "name": "chainchat-market-bots",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Ten simulated traders that keep the local ChainChat market moving (LOCAL DEMO ONLY).",
+  "type": "module",
+  "main": "src/index.mjs",
+  "scripts": {
+    "start": "node src/index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "tweetnacl": "^1.0.3",
+    "viem": "^2.57.4"
+  }
+}

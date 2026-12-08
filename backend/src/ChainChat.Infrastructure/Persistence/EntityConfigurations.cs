@@ -305,5 +305,7 @@ internal sealed class SwapFillConfiguration : IEntityTypeConfiguration<SwapFill>
         b.HasIndex(f => new { f.TxHash, f.LogIndex }).IsUnique();
         b.HasIndex(f => f.OrderId);
         b.HasIndex(f => f.FilledAt);
+        // Per-pair queries: last price, 24 h counts, candles (SDD §6.11).
+        b.HasIndex(f => new { f.SellAsset, f.BuyAsset, f.FilledAt });
     }
 }
