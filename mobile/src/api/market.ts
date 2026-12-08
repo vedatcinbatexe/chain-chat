@@ -80,6 +80,23 @@ export const fetchMarketQuote = (base: string, quote: string, side: 'buy' | 'sel
   authedRequest<MarketQuote>(
     `/api/v1/market/quote?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&side=${side}&amount=${amount}${limit ? `&limit=${encodeURIComponent(limit)}` : ''}`,
   );
+/** Matches GET /api/v1/market/history: one of the user's own fills, seen from their side. Amounts in wei. */
+export interface MyTrade {
+  orderId: number;
+  base: string;
+  quote: string;
+  /** "buy" when the user received the base, "sell" when they gave it. */
+  side: 'buy' | 'sell';
+  /** "taker" when the user filled someone's order, "maker" when their own order was filled. */
+  role: 'maker' | 'taker';
+  counterparty: Address;
+  counterpartyUsername: string | null;
+  baseAmount: string;
+  quoteAmount: string;
+  price: number;
+  txHash: Hex;
+  filledAt: string;
+}
 
 /** Everything under ['market'] is refetched when the server reports a MarketChanged event. */
 const REFRESH_MS = 10_000;
@@ -106,6 +123,17 @@ export function useTrades(base: string | null, quote: string | null) {
     queryKey: ['market', 'trades', base, quote],
     enabled: !!base && !!quote,
     queryFn: () => authedRequest<Trade[]>(`/api/v1/market/trades?base=${encodeURIComponent(base!)}&quote=${encodeURIComponent(quote!)}&limit=50`),
+    refetchInterval: REFRESH_MS,
+  });
+}
+
+/** The user's own trades, newest first: of one pair, or of every pair when `base` and `quote` are null. */
+export function useMyTrades(base: string | null, quote: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ['market', 'history', base, quote],
+    enabled,
+    queryFn: () =>
+      authedRequest<MyTrade[]>(base && quote ? `/api/v1/market/history?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&limit=200` : '/api/v1/market/history?limit=200'),
     refetchInterval: REFRESH_MS,
   });
 }

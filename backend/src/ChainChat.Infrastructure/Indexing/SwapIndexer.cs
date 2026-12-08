@@ -1,6 +1,7 @@
 using System.Numerics;
 using ChainChat.Core.Crypto;
 using ChainChat.Core.Domain;
+using ChainChat.Core.Market;
 using ChainChat.Infrastructure.Assets;
 using ChainChat.Infrastructure.Chain;
 using ChainChat.Infrastructure.Notifications;
@@ -185,12 +186,9 @@ public sealed class SwapIndexer(
         });
 
         var takerName = await db.Users.AsNoTracking().Where(u => u.Address == taker).Select(u => u.Username).FirstOrDefaultAsync(ct);
-        var who = takerName is null ? "Someone" : $"@{takerName}";
         var received = Format(e.BuyAmount, order.BuyAsset);
         var gave = Format(e.SellAmount, order.SellAsset);
-        await users.NotifyAsync(order.Maker, e.SellRemaining == 0
-            ? new UserNotification("SwapFilled", "Your swap offer was completed", $"{who} took {(e.SellAmount == order.SellAmount ? "it" : "the rest")}: you received {received} for {gave}.")
-            : new UserNotification("SwapFilled", "Part of your swap offer was taken", $"{who} bought {gave} for {received}. {Format(e.SellRemaining, order.SellAsset)} is still for sale."), ct);
+        await users.NotifyAsync(order.Maker, FillNotification(order, e, takerName, gave, received), ct);
         await market.MarketChangedAsync(order.SellAsset, order.BuyAsset, ct);
         Logger.LogInformation("Swap order {Id} filled: {Taker} bought {Gave} for {Received}, {Remaining} left", id, taker, gave, received, e.SellRemaining);
     }
@@ -207,6 +205,26 @@ public sealed class SwapIndexer(
         order.CloseTxHash = log.TransactionHash.ToLowerInvariant();
         order.ClosedAt = Time.GetUtcNow();
         await market.MarketChangedAsync(order.SellAsset, order.BuyAsset, ct);
+    }
+
+    /// <summary>
+    /// Tells the maker their order traded, in market terms (SDD §6.11): "Sell order filled · ETH/USD — @bob bought
+    /// 2 ETH @ 3,600.00 USD. You received 7,200 USD." A partial fill also says what is still on the book.
+    /// </summary>
+    private UserNotification FillNotification(SwapOrder order, SwapOrderFilledEvent e, string? takerName, string gave, string received)
+    {
+        var (b, q) = MarketPairs.Orient(order.SellAsset, order.BuyAsset);
+        var makerSells = order.SellAsset == b; // an ask: the maker sells the base
+        var (baseAmount, quoteAmount) = makerSells ? (e.SellAmount, e.BuyAmount) : (e.BuyAmount, e.SellAmount);
+        var price = MarketPairs.PriceOf(quoteAmount, baseAmount, catalog.Find(q)?.Decimals ?? 18, catalog.Find(b)?.Decimals ?? 18);
+        var who = takerName is null ? "Someone" : $"@{takerName}";
+        var done = e.SellRemaining == 0;
+        var title = $"{(makerSells ? "Sell" : "Buy")} order {(done ? "filled" : "partly filled")} · {b}/{q}";
+        var trade = makerSells
+            ? $"{who} bought {gave} @ {MarketPairs.FormatPrice(price)} {q}. You received {received}."
+            : $"{who} sold you {received} @ {MarketPairs.FormatPrice(price)} {q} for {gave}.";
+        var rest = done ? "" : $" {Format(e.SellRemaining, order.SellAsset)} is still on the book.";
+        return new UserNotification("OrderFilled", title, trade + rest);
     }
 
     private string Format(BigInteger wei, string symbol) => catalog.Find(symbol) is { } asset ? AssetTransferService.Format(wei, asset) : $"{wei} of {symbol}";

@@ -42,7 +42,7 @@ describe('pairs, ticker and chart axis', () => {
       ],
       now,
     );
-    expect(stats).toEqual({ last: 40, change: -0.2, high: 50, low: 40, volume: 3 });
+    expect(stats).toEqual({ last: 40, change: -0.2, high: 50, low: 40, volume: 3, quoteVolume: 0, count: 2 });
     expect(pairStats([], now).last).toBeNull();
   });
 
